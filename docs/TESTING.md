@@ -34,6 +34,9 @@ window manager, real hardware).
 | FIL-7 | app `fil7_*` | C: banner buttons |
 | FIL-8 | `core::follow`; app `fil8_*` | C: growing log |
 | FIL-9 | `cli` `location_suffixes`; app `fil9_*` | |
+| FIL-10 | `core::filesearch`; app `open1_*`, `ui::app::quickopen` | D: panel on a real screen, network folder |
+| FIL-11 | app `open3_*`, `open8_*` | D: Alt+1..9, greyed favourite |
+| FIL-12 | `core::filesearch` (stop, unreadable folder, skipped folders); app `open3_open5_*` | D: slow network folder, Stop |
 | TAB-1 | app `tab1_tab2_*` | D: strip scrolling, tooltip |
 | TAB-2 | app `tab1_tab2_*`, `fil6_tab2_*` | D: middle click, context menu |
 | TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown |
@@ -90,7 +93,7 @@ window manager, real hardware).
 | APP-5 | `core::settings`; app `app5_*`, `tab6_*` | G: each setting |
 | APP-6 | app `app6_*` | |
 | APP-7 | app `app7_upd_*` | G: third-party notices, link |
-| APP-8 | app `app8_*`, `vew8_app1_*`; `tests/installer.rs` | D: menu, bar and dialect switch |
+| APP-10 | app `app10_*`, `vew8_app1_*`; `tests/installer.rs` | D: menu, bar and dialect switch |
 | APP-8 | | G: icons |
 | APP-9 | `tests/installer.rs` (file types, defaults) | G: install, update and uninstall with the options; right-click and double-click; PATH; newer-version prompt |
 | UPD | `core::update`; app `app7_upd_*` | G: real download |

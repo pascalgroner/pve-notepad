@@ -1,6 +1,6 @@
 # File-type tools: SQL and text clean-up
 
-Requirements EDT-13, EDT-14 and APP-8 in [SPECIFICATION.md](SPECIFICATION.md) say what is built.
+Requirements EDT-13, EDT-14, EDT-15 and APP-10 in [SPECIFICATION.md](SPECIFICATION.md) say what is built.
 This page records the decisions and the open tasks.
 
 ## Decisions
@@ -51,7 +51,7 @@ Xyz        'Xyz'           3        3
 
 ### Open
 - [ ] SQL-18 Backlog: conversion for Oracle, MySQL, MariaDB, SQLite and ANSI SQL
-- [ ] SQL-19 Better conversion: `DATEDIFF`, variables and `IF`, procedures and functions, temporary tables to `#name`, review with your scripts
+- [ ] SQL-19 Better conversion: `DATEDIFF`, variables and `IF`, procedures and functions, temporary tables to `#name`, `UNPIVOT`, `OPENJSON` and `JSON_MODIFY`, `PIVOT` over a table without a source query, review with your scripts
 - [ ] SQL-10 `UPDATE` statements from rows with a key column
 - [ ] SQL-11 `IN` lists split at 1000 values for Oracle
 - [ ] SQL-12 Rows as `SELECT ... UNION ALL`

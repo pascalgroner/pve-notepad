@@ -20,30 +20,7 @@ pub struct Palette {
     scroll: bool,
 }
 
-/// Fuzzy score of `query` against `text` (higher is better); `None` when it does not match.
-/// Every query character must appear in order; word starts and runs score extra.
-pub fn score(query: &str, text: &str) -> Option<i32> {
-    let t: Vec<char> = text.to_lowercase().chars().collect();
-    let mut at = 0usize;
-    let mut total = 0i32;
-    let mut prev: Option<usize> = None;
-    for q in query.to_lowercase().chars().filter(|c| !c.is_whitespace()) {
-        let found = (at..t.len()).find(|&i| t[i] == q)?;
-        total += 1;
-        if prev.is_some_and(|p| p + 1 == found) {
-            total += 8;
-        }
-        if found == 0 || !t[found - 1].is_alphanumeric() {
-            total += 6;
-        }
-        if prev.is_none() {
-            total -= found.min(20) as i32;
-        }
-        prev = Some(found);
-        at = found + 1;
-    }
-    Some(total)
-}
+pub use crate::core::filesearch::score;
 
 /// Indices of `entries` matching `query`, best first (stable for equal scores).
 pub fn filter(entries: &[Entry], query: &str) -> Vec<usize> {
@@ -77,6 +54,11 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
     // File
     add(v, "File", "New", "Ctrl+N", |a, _| a.new_untitled());
     add(v, "File", "Open…", "Ctrl+O", |a, c| a.open_dialog(c));
+    add(v, "File", "Quick Open…", "Ctrl+P", |a, _| a.open_quick());
+    add(v, "File", "Clear Recent Files and Folders", "", |a, _| {
+        a.settings.recent_files.clear();
+        a.settings.recent_folders.clear();
+    });
     add(v, "File", "Save", "Ctrl+S", |a, _| {
         let i = a.active;
         a.save_tab(i, false, None);

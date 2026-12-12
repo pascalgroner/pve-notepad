@@ -164,7 +164,7 @@ impl App {
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.view.markdown = markdown;
         }
-        if !markdown || self.palette.is_some() || self.dialog.is_some() {
+        if !markdown || self.palette.is_some() || self.quick.is_some() || self.dialog.is_some() {
             return;
         }
         let mut order: Vec<&Cmd> = COMMANDS.iter().filter(|x| x.key.is_some()).collect();

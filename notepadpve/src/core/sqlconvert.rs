@@ -123,14 +123,15 @@ fn tokenize(src: &str, d: Dialect) -> Vec<Tok> {
                 i += 1;
             }
             K::Number
-        } else if word(x) {
-            while word(at(i)) {
+        } else if word(x) && !(x == '#' && at(i + 1) == '>') {
+            while word(at(i)) && !(at(i) == '#' && at(i + 1) == '>') {
                 i += 1;
             }
             K::Word
         } else {
             let two: String = [x, at(i + 1)].iter().collect();
-            i += if ["::", "||", "<=", ">=", "<>", "!=", "+=", "->", "~*", "!~"].contains(&two.as_str()) { 2 } else { 1 };
+            let three: String = [x, at(i + 1), at(i + 2)].iter().collect();
+            i += if ["->>", "#>>"].contains(&three.as_str()) { 3 } else if ["::", "||", "<=", ">=", "<>", "!=", "+=", "->", "#>", "~*", "!~"].contains(&two.as_str()) { 2 } else { 1 };
             K::Punct
         };
         i = i.min(c.len());
@@ -238,11 +239,183 @@ impl Run {
     }
 }
 
+/// Words that end a table source, so they are not its alias.
+const CLAUSES: &[&str] = &["where", "group", "having", "order", "union", "intersect", "except", "cross", "outer", "inner", "left", "right", "full", "join", "on", "pivot", "unpivot", "limit", "offset", "for", "option", "go", "select"];
+
+/// The last token of a table source starting at `i`: a bracketed query or a name (with call),
+/// then an optional alias with its column list.
+fn source_end(t: &[Tok], i: usize) -> Option<usize> {
+    let mut at = next_sig(t, i)?;
+    if t[at].p("(") {
+        at = close_of(t, at)?;
+    } else {
+        while let Some(dot) = next_sig(t, at + 1).filter(|&j| t[j].p(".")) {
+            at = next_sig(t, dot + 1)?;
+        }
+        if let Some(open) = next_sig(t, at + 1).filter(|&j| t[j].p("(")) {
+            at = close_of(t, open)?;
+        }
+    }
+    if let Some(mut a) = next_sig(t, at + 1) {
+        if t[a].is("as") {
+            a = next_sig(t, a + 1)?;
+        }
+        let is_alias = t[a].k == K::Quoted || (t[a].k == K::Word && !CLAUSES.iter().any(|w| t[a].is(w)));
+        if is_alias {
+            at = a;
+            if let Some(open) = next_sig(t, at + 1).filter(|&j| t[j].p("(")) {
+                at = close_of(t, open)?;
+            }
+        }
+    }
+    Some(at)
+}
+
+/// A column name without brackets, quotes or table prefix.
+fn column_name(item: &[Tok]) -> Option<String> {
+    let sig: Vec<&Tok> = item.iter().filter(|x| x.sig()).collect();
+    let last = *sig.last()?;
+    let dotted = sig.iter().enumerate().all(|(i, x)| if i % 2 == 1 { x.p(".") } else { matches!(x.k, K::Word | K::Quoted) });
+    if !dotted || sig.len().is_multiple_of(2) {
+        return None;
+    }
+    Some(if last.k == K::Quoted { last.s[1..last.s.len().saturating_sub(1).max(1)].to_owned() } else { last.s.clone() })
+}
+
+/// The columns a `SELECT a, b FROM ...` query returns, when they are all plain names.
+fn query_columns(query: &[Tok]) -> Option<Vec<String>> {
+    let select = next_sig(query, 0).filter(|&i| query[i].is("select"))?;
+    let mut depth = 0;
+    let from = (select + 1..query.len()).find(|&i| {
+        depth += if query[i].p("(") { 1 } else if query[i].p(")") { -1 } else { 0 };
+        depth == 0 && query[i].is("from")
+    })?;
+    split_args(&query[select + 1..from]).into_iter().map(column_name).collect()
+}
+
+/// PostgreSQL has no PIVOT: `PIVOT (SUM(v) FOR c IN ([a], [b])) p` becomes one filtered
+/// aggregate per value and a GROUP BY. What cannot be worked out keeps its text and a TODO.
+fn unpivot_to_aggregates(t: &[Tok]) -> String {
+    let whole = |t: &[Tok]| t.iter().map(|x| x.s.as_str()).collect::<String>();
+    let Some(pivot) = (0..t.len()).find(|&i| t[i].is("pivot") && next_sig(t, i + 1).is_some_and(|j| t[j].p("("))) else {
+        return whole(t);
+    };
+    let refuse = |why: &str| {
+        let mut out = whole(&t[..pivot]);
+        out.push_str(&format!("/* TODO: PIVOT, {why} */ "));
+        out.push_str(&t[pivot].s);
+        out.push_str(&unpivot_to_aggregates(&t[pivot + 1..]));
+        out
+    };
+    // The SELECT and FROM of the same bracket depth, searching backwards.
+    let (mut depth, mut from, mut select) = (0i32, None, None);
+    for i in (0..pivot).rev() {
+        depth += if t[i].p(")") { 1 } else if t[i].p("(") { -1 } else { 0 };
+        if depth < 0 {
+            break;
+        }
+        if depth == 0 && from.is_none() && t[i].is("from") {
+            from = Some(i);
+        }
+        if depth == 0 && from.is_some() && t[i].is("select") {
+            select = Some(i);
+            break;
+        }
+    }
+    let (Some(select), Some(from)) = (select, from) else { return refuse("no SELECT found") };
+    let Some(open) = next_sig(t, pivot + 1) else { return refuse("incomplete") };
+    let Some(close) = close_of(t, open) else { return refuse("incomplete") };
+    // Inside: aggregate ( value ) FOR column IN ( values )
+    let inner = &t[open + 1..close];
+    let Some(for_at) = inner.iter().position(|x| x.is("for")) else { return refuse("FOR is missing") };
+    let Some(in_at) = inner.iter().skip(for_at).position(|x| x.is("in")).map(|p| p + for_at) else { return refuse("IN is missing") };
+    let agg = &inner[..for_at];
+    let Some(arg_open) = agg.iter().position(|x| x.p("(")) else { return refuse("no aggregate") };
+    let Some(arg_close) = close_of(agg, arg_open) else { return refuse("no aggregate") };
+    let func = text(&agg[..arg_open]);
+    let value = text(&agg[arg_open + 1..arg_close]);
+    let column = text(&inner[for_at + 1..in_at]);
+    let Some(list_open) = next_sig(inner, in_at + 1).filter(|&j| inner[j].p("(")) else { return refuse("no value list") };
+    let Some(list_close) = close_of(inner, list_open) else { return refuse("no value list") };
+    let values: Option<Vec<String>> = split_args(&inner[list_open + 1..list_close]).into_iter().map(column_name).collect();
+    let Some(values) = values else { return refuse("values are not plain names") };
+    let filtered = |v: &str| format!("{func}({value}) FILTER (WHERE {column} = '{}') AS [{v}]", v.replace('\'', "''"));
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+
+    // Columns of the source that stay: known from a bracketed query, else from the SELECT list.
+    let source = &t[from + 1..pivot];
+    let known = next_sig(source, 0).filter(|&i| source[i].p("(")).and_then(|i| close_of(source, i).and_then(|e| query_columns(&source[i + 1..e])));
+    let value_name = value.trim_matches(['[', ']']).to_owned();
+    let column_bare = column.trim_matches(['[', ']']).to_owned();
+    let kept: Option<Vec<String>> = known.map(|cols| cols.into_iter().filter(|c| !same(c, &value_name) && !same(c, &column_bare)).map(|c| if bare_name(&c) { c } else { format!("[{c}]") }).collect());
+
+    let mut list_start = select + 1;
+    while next_sig(t, list_start).is_some_and(|i| t[i].is("distinct") || t[i].is("all")) {
+        list_start = next_sig(t, list_start).map_or(list_start, |i| i + 1);
+    }
+    // TOP n stays in front of the list.
+    if let Some(top) = next_sig(t, list_start).filter(|&i| t[i].is("top")) {
+        list_start = next_sig(t, top + 1).and_then(|n| if t[n].p("(") { close_of(t, n) } else { Some(n) }).map_or(list_start, |n| n + 1);
+    }
+    let items = split_args(&t[list_start..from]);
+    let star = items.len() == 1 && items[0].iter().filter(|x| x.sig()).map(|x| x.s.as_str()).eq(["*"]);
+    let mut out_items = Vec::new();
+    let mut group = Vec::new();
+    if star {
+        let Some(kept) = &kept else { return refuse("list the columns instead of *") };
+        out_items.extend(kept.iter().cloned());
+        out_items.extend(values.iter().map(|v| filtered(v)));
+        group.clone_from(kept);
+    } else {
+        for item in &items {
+            match column_name(item).and_then(|n| values.iter().find(|v| same(v, &n))) {
+                Some(v) => out_items.push(filtered(v)),
+                None => {
+                    // Drop the pivot's alias prefix (p.year becomes year).
+                    let shown = column_name(item).map_or_else(|| text(item), |n| if bare_name(&n) { n } else { format!("[{n}]") });
+                    group.push(shown.clone());
+                    out_items.push(shown);
+                }
+            }
+        }
+    }
+    let guessed = kept.is_none() && !star;
+    if let Some(kept) = kept {
+        group = kept;
+    }
+    let end = source_end(t, close + 1).filter(|&e| !t[close + 1..=e].iter().any(|x| x.p("("))).unwrap_or(close);
+    let mut out = whole(&t[..list_start]);
+    out.push(' ');
+    if guessed {
+        out.push_str("/* TODO: check the GROUP BY of this PIVOT */ ");
+    }
+    out.push_str(&out_items.join(", "));
+    out.push(' ');
+    out.push_str(whole(&t[from..pivot]).trim_end());
+    if !group.is_empty() {
+        out.push_str(&format!(" GROUP BY {}", group.join(", ")));
+    }
+    out.push_str(&unpivot_to_aggregates(&t[end + 1..]));
+    out
+}
+
+/// `$.a.b[0]` as the items of a PostgreSQL path `{a,b,0}`.
+fn path_items(quoted: &str) -> Option<String> {
+    let p = quoted.trim_start_matches(['N', 'n']).strip_prefix('\'')?.strip_suffix('\'')?.strip_prefix('$')?;
+    let p = p.trim_start_matches("lax ").replace('[', ".").replace(']', "");
+    let items: Vec<&str> = p.split('.').filter(|s| !s.is_empty()).collect();
+    let plain = items.iter().all(|s| s.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    (plain && !items.is_empty()).then(|| items.join(","))
+}
+
 /// Convert a T-SQL or PostgreSQL script into the other one. Returns the script and the number of
 /// places marked for manual work.
 pub fn convert(src: &str, from: Dialect, to: Dialect) -> Result<(String, usize), String> {
     let mut run = Run { out: String::new(), todo: 0 };
-    let tokens = tokenize(src, from);
+    let mut tokens = tokenize(src, from);
+    if (from, to) == (Dialect::TSql, Dialect::Postgres) {
+        tokens = tokenize(&unpivot_to_aggregates(&tokens), from);
+    }
     match (from, to) {
         (Dialect::TSql, Dialect::Postgres) => to_postgres(&tokens, &mut run),
         (Dialect::Postgres, Dialect::TSql) => to_tsql(&tokens, &mut run),
@@ -315,6 +488,10 @@ fn pg_call(name: &str, args: &[&[Tok]], run: &mut Run) -> Option<String> {
     };
     Some(match (name, n) {
         ("isnull", 2) => format!("COALESCE({}, {})", a[0], a[1]),
+        ("json_value", 2) => format!("(CAST({} AS jsonb) #>> '{{{}}}')", a[0], path_items(&a[1])?),
+        ("json_query", 2) => format!("(CAST({} AS jsonb) #> '{{{}}}')", a[0], path_items(&a[1])?),
+        ("json_query", 1) => format!("CAST({} AS jsonb)", a[0]),
+        ("isjson", 1) => format!("({} IS JSON)", a[0]),
         ("len", 1) => format!("LENGTH({})", a[0]),
         ("datalength", 1) => format!("OCTET_LENGTH({})", a[0]),
         ("getdate" | "sysdatetime", _) => "CURRENT_TIMESTAMP".into(),
@@ -387,6 +564,24 @@ fn to_postgres(t: &[Tok], run: &mut Run) {
             run.out.truncate(run.out.trim_end_matches([' ', '\t']).len());
             i += 1;
             continue;
+        }
+        // CROSS / OUTER APPLY are lateral joins.
+        if x.is("cross") || x.is("outer") {
+            if let Some(apply) = next_sig(t, i + 1).filter(|&j| t[j].is("apply")) {
+                if x.is("cross") {
+                    run.out.push_str("CROSS JOIN LATERAL");
+                    end = run.out.len();
+                    i = apply + 1;
+                    continue;
+                }
+                if let Some(last) = source_end(t, apply + 1) {
+                    let source = part(&t[apply + 1..=last], run, to_postgres);
+                    run.out.push_str(&format!("LEFT JOIN LATERAL {source} ON TRUE"));
+                    end = run.out.len();
+                    i = last + 1;
+                    continue;
+                }
+            }
         }
         // Table hints and session settings have no counterpart.
         if let Some(e) = seq(t, i, &["with", "(", "nolock", ")"]).or_else(|| seq(t, i, &["(", "nolock", ")"])) {
@@ -475,7 +670,7 @@ fn to_postgres(t: &[Tok], run: &mut Run) {
                         i = e;
                     }
                     None => {
-                        if ["datediff", "format", "stuff", "patindex", "string_split", "convert", "dateadd", "datepart", "charindex", "try_convert", "try_cast", "eomonth", "isnumeric", "isdate", "object_id"].contains(&lower.as_str()) {
+                        if ["datediff", "format", "stuff", "patindex", "string_split", "convert", "dateadd", "datepart", "charindex", "try_convert", "try_cast", "eomonth", "isnumeric", "isdate", "object_id", "json_value", "json_query", "json_modify", "openjson", "isjson"].contains(&lower.as_str()) {
                             run.todo(&format!("function {}", x.s.to_ascii_uppercase()));
                         }
                         match pg_type(t, i).filter(|_| type_position(t, i)) {
@@ -495,10 +690,8 @@ fn to_postgres(t: &[Tok], run: &mut Run) {
                 } else {
                     let what = if x.s.starts_with("@@") {
                         Some("server variable")
-                    } else if x.is("declare") || x.is("exec") || x.is("execute") || x.is("merge") || x.is("pivot") || x.is("unpivot") || x.is("raiserror") || x.is("throw") || x.is("while") || x.is("cursor") {
+                    } else if x.is("declare") || x.is("exec") || x.is("execute") || x.is("merge") || x.is("unpivot") || x.is("raiserror") || x.is("throw") || x.is("while") || x.is("cursor") {
                         Some("T-SQL statement")
-                    } else if x.is("apply") && prev_sig(t, i).is_some_and(|p| t[p].is("cross") || t[p].is("outer")) {
-                        Some("APPLY, use JOIN LATERAL")
                     } else if (x.is("procedure") || x.is("proc") || x.is("function") || x.is("trigger")) && prev_sig(t, i).is_some_and(|p| t[p].is("create") || t[p].is("alter")) {
                         Some("procedure, function or trigger body")
                     } else if x.s.starts_with('@') && !run.out.contains("TODO: variable") {
@@ -657,6 +850,90 @@ fn to_tsql(t: &[Tok], run: &mut Run) {
                 continue;
             }
         }
+        // Lateral joins are APPLY.
+        let lateral = seq(t, i, &["cross", "join", "lateral"]).map(|e| (e, false))
+            .or_else(|| seq(t, i, &["left", "outer", "join", "lateral"]).map(|e| (e, true)))
+            .or_else(|| seq(t, i, &["left", "join", "lateral"]).map(|e| (e, true)))
+            .or_else(|| seq(t, i, &["inner", "join", "lateral"]).map(|e| (e, false)))
+            .or_else(|| seq(t, i, &["join", "lateral"]).map(|e| (e, false)));
+        if let Some((e, outer)) = lateral {
+            run.out.push_str(if outer { "OUTER APPLY" } else { "CROSS APPLY" });
+            i = e + 1;
+            if let Some(last) = source_end(t, i) {
+                run.out.push(' ');
+                let source = part(&t[i..=last], run, to_tsql);
+                run.out.push_str(&source);
+                i = last + 1;
+                if let Some(on) = seq(t, i, &["on", "true"]) {
+                    i = on + 1;
+                } else if next_sig(t, i).is_some_and(|j| t[j].is("on")) {
+                    run.todo("join condition of APPLY");
+                }
+            }
+            continue;
+        }
+        // agg(x) FILTER (WHERE c) is agg(CASE WHEN c THEN x END).
+        if x.is("filter") {
+            if let Some((open, close)) = next_sig(t, i + 1).filter(|&j| t[j].p("(")).and_then(|j| close_of(t, j).map(|c| (j, c))) {
+                if let Some(cond) = next_sig(t, open + 1).filter(|&w| t[w].is("where")).map(|w| part(&t[w + 1..close], run, to_tsql)) {
+                    let agg_at = operand_start(&run.out);
+                    let agg = run.out.split_off(agg_at);
+                    let agg = agg.trim_end();
+                    match agg.split_once('(').filter(|_| agg.ends_with(')')) {
+                        Some((name, rest)) => {
+                            let arg = &rest[..rest.len() - 1];
+                            let (distinct, arg) = arg.strip_prefix("DISTINCT ").or_else(|| arg.strip_prefix("distinct ")).map_or(("", arg), |a| ("DISTINCT ", a));
+                            let arg = if arg.trim() == "*" { "1" } else { arg };
+                            run.out.push_str(&format!("{name}({distinct}CASE WHEN {cond} THEN {arg} END)"));
+                        }
+                        None => {
+                            run.out.push_str(agg);
+                            run.todo("FILTER");
+                        }
+                    }
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        // value->'a'->>'b' reads JSON.
+        if x.p("->") || x.p("->>") || x.p("#>") || x.p("#>>") {
+            let mut path = String::from("$");
+            let (mut at, mut as_text, mut ok) = (i, false, true);
+            while t[at].p("->") || t[at].p("->>") || t[at].p("#>") || t[at].p("#>>") {
+                as_text = t[at].s.ends_with(">>");
+                let Some(key) = next_sig(t, at + 1) else {
+                    ok = false;
+                    break;
+                };
+                let raw = &t[key].s;
+                if t[key].k == K::Number {
+                    path.push_str(&format!("[{raw}]"));
+                } else if let Some(k) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                    if t[at].s.starts_with('#') {
+                        k.trim_matches(['{', '}']).split(',').for_each(|p| path.push_str(&format!(".{}", p.trim())));
+                    } else {
+                        path.push_str(&format!(".{k}"));
+                    }
+                } else {
+                    ok = false;
+                    break;
+                }
+                i = key + 1;
+                match next_sig(t, key + 1) {
+                    Some(n) => at = n,
+                    None => break,
+                }
+            }
+            if ok {
+                let value_at = operand_start(&run.out);
+                let value = run.out.split_off(value_at);
+                let f = if as_text { "JSON_VALUE" } else { "JSON_QUERY" };
+                run.out.push_str(&format!("{f}({}, '{path}')", value.trim_end()));
+                continue;
+            }
+            run.todo("JSON operator");
+        }
         // value::type
         if x.p("::") {
             if let Some(ty) = next_sig(t, i + 1) {
@@ -776,7 +1053,7 @@ fn to_tsql(t: &[Tok], run: &mut Run) {
                 }
             }
             K::Punct if x.s == "||" => run.out.push('+'),
-            K::Punct if matches!(x.s.as_str(), "~" | "~*" | "!~" | "->") => {
+            K::Punct if matches!(x.s.as_str(), "~" | "~*" | "!~") => {
                 run.todo("operator without counterpart");
                 run.out.push_str(&x.s);
             }
@@ -842,9 +1119,43 @@ mod tests {
     }
 
     #[test]
+    fn apply_becomes_lateral_and_back() {
+        assert_eq!(pg("SELECT * FROM a CROSS APPLY (SELECT TOP 1 x FROM b) AS t"), "SELECT * FROM a CROSS JOIN LATERAL (SELECT x FROM b LIMIT 1) AS t");
+        assert_eq!(pg("SELECT * FROM a OUTER APPLY f(a.id) r WHERE 1 = 1"), "SELECT * FROM a LEFT JOIN LATERAL f(a.id) r ON TRUE WHERE 1 = 1");
+        assert_eq!(ts("SELECT * FROM a CROSS JOIN LATERAL (SELECT 1) t"), "SELECT * FROM a CROSS APPLY (SELECT 1) t");
+        assert_eq!(ts("SELECT * FROM a LEFT JOIN LATERAL f(a.id) r ON TRUE WHERE true"), "SELECT * FROM a OUTER APPLY f(a.id) r WHERE 1");
+    }
+
+    #[test]
+    fn pivot_becomes_filtered_aggregates() {
+        let src = "SELECT year, [Jan], [Feb] FROM (SELECT year, month, amount FROM sales) AS s PIVOT (SUM(amount) FOR month IN ([Jan], [Feb])) AS p ORDER BY year";
+        assert_eq!(pg(src), "SELECT year, SUM(amount) FILTER (WHERE month = 'Jan') AS Jan, SUM(amount) FILTER (WHERE month = 'Feb') AS Feb FROM (SELECT year, month, amount FROM sales) AS s GROUP BY year ORDER BY year");
+        let star = pg("SELECT * FROM (SELECT id, k, v FROM t) s PIVOT (MAX(v) FOR k IN ([2025])) p;");
+        assert_eq!(star, "SELECT id, MAX(v) FILTER (WHERE k = '2025') AS \"2025\" FROM (SELECT id, k, v FROM t) s GROUP BY id;");
+        // A table as source: the columns come from the SELECT list and are marked to check.
+        assert!(pg("SELECT a, [x] FROM t PIVOT (SUM(v) FOR k IN ([x])) p").contains("TODO: check the GROUP BY"));
+        assert!(pg("SELECT * FROM t PIVOT (SUM(v) FOR k IN ([x])) p").contains("TODO: PIVOT"));
+        assert_eq!(ts("SELECT SUM(v) FILTER (WHERE k = 'a'), count(*) FILTER (WHERE v > 0) FROM t"), "SELECT SUM(CASE WHEN k = 'a' THEN v END), count(CASE WHEN v > 0 THEN 1 END) FROM t");
+    }
+
+    #[test]
+    fn having_text_and_json_types() {
+        let q = "SELECT a, COUNT(*) FROM t GROUP BY a HAVING COUNT(*) > 1";
+        assert_eq!(pg(q), q);
+        assert_eq!(ts(q), q);
+        assert_eq!(pg("CREATE TABLE t (a TEXT, b NTEXT, c NVARCHAR(MAX))"), "CREATE TABLE t (a TEXT, b TEXT, c TEXT)");
+        assert_eq!(pg("SELECT CONVERT(NVARCHAR(MAX), a), CAST(b AS NTEXT)"), "SELECT CAST(a AS TEXT), CAST(b AS TEXT)");
+        assert_eq!(ts("CREATE TABLE t (a text, j json, k jsonb)"), "CREATE TABLE t (a NVARCHAR(MAX), j NVARCHAR(MAX), k NVARCHAR(MAX))");
+        assert_eq!(ts("SELECT '{}'::jsonb, d->'a'->>'b', t.d->>0, d#>>'{x,y}'"), "SELECT CAST('{}' AS NVARCHAR(MAX)), JSON_VALUE(d, '$.a.b'), JSON_VALUE(t.d, '$[0]'), JSON_VALUE(d, '$.x.y')");
+        assert_eq!(ts("SELECT d->'items'"), "SELECT JSON_QUERY(d, '$.items')");
+        assert_eq!(pg("SELECT JSON_VALUE(d, '$.a.b[0]'), ISJSON(d)"), "SELECT (CAST(d AS jsonb) #>> '{a,b,0}'), (d IS JSON)");
+        assert!(pg("SELECT * FROM OPENJSON(@j)").contains("TODO: function OPENJSON"));
+    }
+
+    #[test]
     fn other_pairs_are_refused_and_odd_input_does_not_panic() {
         assert!(convert("x", Dialect::Oracle, Dialect::Postgres).is_err());
-        for s in ["'open", "/* open", "[open", "\"", "((( ISNULL(", "SELECT TOP", "LIMIT", "::int", "a::", "$$ x", "IIF()", "GO"] {
+        for s in ["'open", "/* open", "[open", "\"", "((( ISNULL(", "SELECT TOP", "LIMIT", "::int", "a::", "$$ x", "IIF()", "GO", "PIVOT (", "FROM t PIVOT (SUM(", "a->", "->>'x'", "FILTER (WHERE", "CROSS APPLY", "JOIN LATERAL ("] {
             let _ = convert(s, Dialect::TSql, Dialect::Postgres);
             let _ = convert(s, Dialect::Postgres, Dialect::TSql);
         }

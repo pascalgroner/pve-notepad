@@ -66,7 +66,7 @@ Prioritised proposals; the numbering matches section 12 of the specification.
 | P1 | Recent files list and pinned files; reopen closed tab; tab drag-to-reorder and pinning; overflow tab list. |
 | P1 | Follow link (Ctrl+click), convert inline/reference link, insert-table size picker, hover text on lint squiggles. |
 | P1 | Find in all open tabs and find in files (folder search). |
-| P1 | Quick Open panel with favourite folders and file search ([QUICK-OPEN.md](QUICK-OPEN.md)). |
+| P2 | Quick Open: rename and reorder favourites, favourites in Save As, regular expressions and replace in the text search ([QUICK-OPEN.md](QUICK-OPEN.md)). |
 | P2 | Script conversion for further dialects and further SQL, text, JSON, XML and CSV tools ([SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md)). |
 | P1 | macOS app bundle with document types, notarisation guidance, Linux desktop file and AppImage; Windows installer (MSI/MSIX) and file association UI. |
 | P2 | Rebindable shortcuts with conflict view; settings for default line ending, save policy and backup copy (`file~`). |

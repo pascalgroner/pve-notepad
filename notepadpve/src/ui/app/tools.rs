@@ -27,7 +27,7 @@ pub const SQL_COMMANDS: &[(Sql, &str, &str)] = &[
     (Sql::Plain, "Back to Plain Lines", "Plain"),
     (Sql::Rows, "Insert Rows ('a','b')…", "Rows"),
     (Sql::Insert, "INSERT Statement from Header and Rows…", "INSERT"),
-    (Sql::Convert, "Convert T-SQL ⇄ PostgreSQL", "Convert"),
+    (Sql::Convert, "Convert T-SQL / PostgreSQL (New Tab)", "Convert"),
 ];
 
 pub const CLEAN_COMMANDS: &[(Clean, &str)] = &[

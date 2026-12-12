@@ -3,6 +3,7 @@ pub mod editor;
 pub mod encoding;
 pub mod eol;
 pub mod fileio;
+pub mod filesearch;
 pub mod fold;
 pub mod follow;
 pub mod highlight;

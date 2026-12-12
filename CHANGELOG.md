@@ -3,6 +3,14 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
+## [0.9.58] - 2026-12-13
+
+### Added
+- Quick Open (Ctrl+P): find a file by name or by the text inside it, in one folder or with its subfolders; recent files first; `name:12` opens at a line.
+- Favourite folders with stars (on the folder or on a file's row), Alt+1..9; recent folders; File > Open Recent.
+- Searches run in the background with progress (files, folders, current folder) and can be stopped; slow network folders stay usable.
+- SQL conversion: `CROSS` / `OUTER APPLY` and `JOIN LATERAL` both ways, `PIVOT` to filtered aggregates, `FILTER` to `CASE`, JSON functions and operators, `TEXT` / `NVARCHAR(MAX)` / `json` types.
+
 ## [0.9.57] - 2026-12-12
 
 ### Added

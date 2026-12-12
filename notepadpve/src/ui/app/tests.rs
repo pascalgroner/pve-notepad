@@ -960,7 +960,7 @@ fn app7_upd_about_shows_the_product_facts() {
 }
 
 #[test]
-fn app8_menu_bar_and_dialect_follow_the_file_type() {
+fn app10_menu_bar_and_dialect_follow_the_file_type() {
     let mut h = Harness::with_files(&[("q.sql", b"Abc\nEfg\n")]);
     let s = h.screen();
     for part in ["SQL", "IN ( )", "Rows", "T-SQL"] {
@@ -1035,4 +1035,105 @@ fn edt15_converting_opens_the_result_in_a_new_tab() {
     h.app.tabs[h.app.active].dialect = Some(Dialect::Oracle);
     h.app.sql_action(Sql::Convert, &ctx);
     assert_eq!(h.app.tabs.len(), 3, "other dialects are refused");
+}
+
+/// The star in front of the Quick Open folder path (painted, so found from the path label,
+/// the first path on screen; the recent-file rows below show paths too).
+fn folder_star(h: &mut Harness) -> egui::Pos2 {
+    fn walk(s: &egui::Shape, out: &mut Option<egui::Rect>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text().contains("pven_app_") && t.galley.text().contains(['\\', '/', '\u{2026}']) && out.is_none() => *out = Some(t.galley.rect.translate(t.pos.to_vec2())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    h.frame(Vec::new());
+    let full = h.frame(Vec::new());
+    let mut r = None;
+    full.shapes.iter().for_each(|c| walk(&c.shape, &mut r));
+    let r = r.expect("folder path label");
+    egui::pos2(r.left() - 8.0 - 9.0, r.center().y)
+}
+
+/// Run frames until `done` holds (the Quick Open search runs on a thread).
+fn wait_for(h: &mut Harness, done: impl Fn(&Harness) -> bool) {
+    for _ in 0..400 {
+        h.frame(Vec::new());
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out");
+}
+
+#[test]
+fn open1_quick_open_finds_by_name_and_opens_at_a_line() {
+    let mut h = Harness::with_files(&[("start.txt", b"x")]);
+    fs::create_dir_all(h.path("sub")).unwrap();
+    fs::write(h.path("sub/invoice_2026.sql"), "a\nb\nc\n").unwrap();
+    fs::write(h.path("notes.md"), "n").unwrap();
+    h.key(Key::P, Modifiers::COMMAND);
+    assert!(h.app.quick.is_some());
+    h.type_text("invoice:2");
+    std::thread::sleep(Duration::from_millis(200));
+    let s = h.screen();
+    assert!(s.contains("Include subfolders") && s.contains("Text in files"), "{s}");
+    // Not in this folder: the panel offers the subfolders.
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.search.as_ref().is_some_and(|s| s.done())));
+    assert!(h.screen().contains("0 files, "), "{}", h.screen());
+    h.app.quick.as_mut().unwrap().subfolders = true;
+    h.app.settings.quick_open_subfolders = true;
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| !q.hits.is_empty()));
+    h.key(Key::Enter, Modifiers::NONE);
+    h.settle();
+    assert!(h.app.quick.is_none());
+    assert_eq!(h.name(), "invoice_2026.sql");
+    assert_eq!(h.app.tabs[h.app.active].view.editor.line_of(h.head()), 1, "opened at line 2");
+    assert!(h.app.settings.recent_files[0].ends_with("invoice_2026.sql"));
+    assert!(h.app.settings.recent_folders[0].ends_with("sub"));
+}
+
+#[test]
+fn open3_open5_stars_text_search_and_stop() {
+    let mut h = Harness::with_files(&[("a.txt", b"one\nthe needle here\n")]);
+    fs::write(h.path("b.log"), "no\nNEEDLE again").unwrap();
+    h.key(Key::P, Modifiers::COMMAND);
+    // The star on the folder line adds the folder; the chip row then shows it.
+    let star = folder_star(&mut h);
+    click(&mut h, star);
+    assert_eq!(h.app.settings.favorite_folders.len(), 1);
+    let chip = h.dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(h.screen().lines().any(|l| l == chip), "the favourite shows as a chip");
+    {
+        let q = h.app.quick.as_mut().unwrap();
+        q.contents = true;
+        q.query = "needle".into();
+        q.changed -= super::quickopen::DEBOUNCE_FOR_TESTS;
+    }
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.hits.len() == 2 && q.search.as_ref().is_some_and(|s| s.done())));
+    assert!(h.screen().contains("2 matches"));
+    // Esc closes when nothing runs; the second star click removes the favourite.
+    let star = folder_star(&mut h);
+    click(&mut h, star);
+    assert!(h.app.settings.favorite_folders.is_empty());
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.quick.is_none());
+}
+
+#[test]
+fn open8_open_recent_lists_files_and_folders() {
+    let mut h = Harness::with_files(&[("first.txt", b"1"), ("second.txt", b"2")]);
+    assert!(h.app.settings.recent_files[0].ends_with("second.txt"), "{:?}", h.app.settings.recent_files);
+    assert_eq!(h.app.settings.recent_files.len(), 2);
+    assert_eq!(h.app.settings.recent_folders.len(), 1, "one folder, once");
+    let file = text_at(&mut h, "File").expect("File menu");
+    click(&mut h, file);
+    let recent = text_at(&mut h, "Open Recent").expect("Open Recent");
+    click(&mut h, recent);
+    let s = h.screen();
+    assert!(s.contains("first.txt") && s.contains("Recent folders") && s.contains("Clear Recent"), "{s}");
+    let clear = text_at(&mut h, "Clear Recent").unwrap();
+    click(&mut h, clear);
+    assert!(h.app.settings.recent_files.is_empty() && h.app.settings.recent_folders.is_empty());
 }
