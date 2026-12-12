@@ -3,9 +3,10 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
-## [0.9.56] - 2026-12-12
+## [0.9.57] - 2026-12-12
 
 ### Added
+- Convert a script between T-SQL and PostgreSQL (common constructs; the rest is marked TODO), from the SQL menu and bar.
 - SQL files have their own menu and action bar: quoted and number lists, values for IN, list on one line, back to plain lines, insert rows and INSERT statements.
 - SQL dialect per tab (T-SQL, PostgreSQL, Oracle, MySQL, MariaDB, SQLite, ANSI), switched in the status bar; more SQL file endings.
 - Manipulation > Clean Up Text for every file: trim lines, normalise spaces, apostrophes, quotes, dashes and underscores, remove invisible and typographic characters.

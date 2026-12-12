@@ -52,7 +52,7 @@ Non-goals for 1.0: plug-ins, project/workspace management, language servers, deb
 | Editing | Undo/redo, clipboard extras (copy add, plain paste, paste history, clear), line commands, bookmarks, case conversion, comment toggling, enclose, insert tag, word completion, modify/align/wrap/sort lines, column (box) mode, block clean-up, text encode/decode helpers. |
 | Search | Find/replace panel with plain, backslash-escape and regular-expression modes, case, whole word, no-wrap, history, live match count and highlight, replace all in one undo step, find selection, go to line. |
 | View | Syntax highlighting with a 30-entry language list incl. log files, folding, indent guides, bracket matching, whitespace and line-break marks, current line, mark occurrences, long-line marker, line numbers, word wrap with hanging indent, zoom, light/dark/user themes, window title formats. |
-| SQL and text tools | Menu and action bar by file type, SQL value lists and insert rows with a dialect per tab, text clean-up for all files. |
+| SQL and text tools | Menu and action bar by file type, SQL value lists, insert rows and T-SQL/PostgreSQL conversion with a dialect per tab, text clean-up for all files. |
 | Markdown | Formatting bar with state indicator, inline/heading/block/list/table/link commands with shortcuts, smart Enter/Tab in lists and tables, table formatting, reference links and footnotes, lint MD001 to MD008 with squiggles, problems list and quick fixes. |
 | Application | Command palette, keyboard shortcut overview, settings window, narrow-window layout (hamburger menu), About with update check, app icon and branding, command-line options. |
 
@@ -66,7 +66,8 @@ Prioritised proposals; the numbering matches section 12 of the specification.
 | P1 | Recent files list and pinned files; reopen closed tab; tab drag-to-reorder and pinning; overflow tab list. |
 | P1 | Follow link (Ctrl+click), convert inline/reference link, insert-table size picker, hover text on lint squiggles. |
 | P1 | Find in all open tabs and find in files (folder search). |
-| P1 | SQL dialect conversion and further SQL, text, JSON, XML and CSV tools ([SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md)). |
+| P1 | Quick Open panel with favourite folders and file search ([QUICK-OPEN.md](QUICK-OPEN.md)). |
+| P2 | Script conversion for further dialects and further SQL, text, JSON, XML and CSV tools ([SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md)). |
 | P1 | macOS app bundle with document types, notarisation guidance, Linux desktop file and AppImage; Windows installer (MSI/MSIX) and file association UI. |
 | P2 | Rebindable shortcuts with conflict view; settings for default line ending, save policy and backup copy (`file~`). |
 | P2 | Markdown hybrid styled view (headings scaled, markers dimmed) and split preview. |

@@ -54,6 +54,7 @@ window manager, real hardware).
 | EDT-12 | `core::editor` newline, matching brace, word delete | |
 | EDT-13 | `core::textclean`; app `edt13_*` | B |
 | EDT-14 | `core::sqltools`; app `edt14_*` | B: delimiter dialog |
+| EDT-15 | `core::sqlconvert`; app `edt15_*` | B: run converted scripts on both servers |
 | SRC-1 | `ui::find_panel`; app `src1_*` | E |
 | SRC-2 | `core::search` | E |
 | SRC-3 | `core::search`, `ui::find_panel`; app `src3_*` | |

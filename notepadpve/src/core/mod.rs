@@ -16,5 +16,6 @@ pub mod session;
 pub mod theme;
 pub mod textops;
 pub mod settings;
+pub mod sqlconvert;
 pub mod sqltools;
 pub mod textclean;

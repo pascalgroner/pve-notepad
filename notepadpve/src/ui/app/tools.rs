@@ -2,6 +2,7 @@
 //! command palette. The SQL menu and bar appear for SQL tabs only; clean-up works everywhere.
 
 use super::*;
+use crate::core::sqlconvert;
 use crate::core::sqltools::{self, Dialect, Quoting};
 use crate::core::textclean::{self, Clean};
 
@@ -14,6 +15,7 @@ pub enum Sql {
     Plain,
     Rows,
     Insert,
+    Convert,
 }
 
 /// Command, menu label, action bar text.
@@ -25,6 +27,7 @@ pub const SQL_COMMANDS: &[(Sql, &str, &str)] = &[
     (Sql::Plain, "Back to Plain Lines", "Plain"),
     (Sql::Rows, "Insert Rows ('a','b')…", "Rows"),
     (Sql::Insert, "INSERT Statement from Header and Rows…", "INSERT"),
+    (Sql::Convert, "Convert T-SQL ⇄ PostgreSQL", "Convert"),
 ];
 
 pub const CLEAN_COMMANDS: &[(Clean, &str)] = &[
@@ -100,12 +103,16 @@ impl App {
         let d = self.dialect(self.active);
         let Some((l1, l2, lines)) = self.tool_lines() else { return };
         ctx.request_repaint();
+        if cmd == Sql::Convert {
+            return self.convert_script(d, &lines);
+        }
         let new = match cmd {
             Sql::Quoted => sqltools::list(&lines, Quoting::Always, d),
             Sql::Numbers => sqltools::list(&lines, Quoting::Never, d),
             Sql::Brackets => sqltools::bracket_list(&lines, d),
             Sql::OneLine => sqltools::list_one_line(&lines, d),
             Sql::Plain => sqltools::plain_list(&lines),
+            Sql::Convert => return,
             // These split the lines into columns: ask at which character first.
             Sql::Rows | Sql::Insert => {
                 let delim = sqltools::guess_delimiter(&lines);
@@ -114,6 +121,34 @@ impl App {
             }
         };
         self.put_lines(l1, l2, new);
+    }
+
+    /// Convert to the other dialect of the pair; the result opens in a new tab.
+    fn convert_script(&mut self, from: Dialect, lines: &[String]) {
+        let to = match from {
+            Dialect::TSql => Dialect::Postgres,
+            Dialect::Postgres => Dialect::TSql,
+            _ => return self.say("Conversion works between T-SQL and PostgreSQL: set the dialect in the status bar"),
+        };
+        let eol = self.tabs[self.active].view.editor.doc.meta.eol;
+        let (script, todo) = match sqlconvert::convert(&lines.join(eol.as_str()), from, to) {
+            Ok(r) => r,
+            Err(why) => return self.say(why),
+        };
+        let sql = crate::core::highlight::LANGS.iter().position(|l| l.name == "SQL");
+        self.new_untitled();
+        let t = &mut self.tabs[self.active];
+        t.view.editor.doc.meta.eol = eol;
+        t.view.editor.insert(&script);
+        t.view.editor.move_to(0, false);
+        t.view.lang_manual = true;
+        t.view.syntax.set_language(sql);
+        t.dialect = Some(to);
+        self.say(match todo {
+            0 => format!("Converted to {}: check the result", to.name()),
+            1 => format!("Converted to {}: 1 place is marked TODO", to.name()),
+            n => format!("Converted to {}: {n} places are marked TODO", to.name()),
+        });
     }
 
     /// The question before rows are split: delimiter, and the table name for a full statement.
@@ -163,7 +198,8 @@ impl App {
                 ui.colored_label(egui::Color32::from_rgb(220, 90, 90), e);
             }
             ui.horizontal(|ui| {
-                ok = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                let action = if table.is_some() { "Create INSERT" } else { "Insert Rows" };
+                ok = ui.button(action).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
         });
@@ -191,7 +227,7 @@ impl App {
         ui.set_min_width(260.0);
         let mut chosen = None;
         for (cmd, label, _) in SQL_COMMANDS {
-            if matches!(cmd, Sql::Plain | Sql::Rows) {
+            if matches!(cmd, Sql::Plain | Sql::Rows | Sql::Convert) {
                 ui.separator();
             }
             if ui.add(mi(label, "")).clicked() {
@@ -233,7 +269,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let button = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(28.0, 24.0))).on_hover_text(tip).clicked();
                     for (cmd, label, short) in SQL_COMMANDS {
-                        if matches!(cmd, Sql::Plain | Sql::Rows) {
+                        if matches!(cmd, Sql::Plain | Sql::Rows | Sql::Convert) {
                             ui.separator();
                         }
                         if button(ui, short, label) {

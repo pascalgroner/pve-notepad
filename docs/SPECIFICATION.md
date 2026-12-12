@@ -54,6 +54,7 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 
 - **EDT-13 Text clean-up.** For all file types, on the selected lines or all lines, one undo step: Trim Lines (both ends, visible and invisible), Normalise Spaces (every kind of space to a normal one, zero-width characters removed, tabs kept, joiners inside emoji kept), Normalise Apostrophes and Quotes, Normalise Dashes and Underscores (a dash never becomes an underscore), Remove Invisible Characters, Typographic Characters to Plain. In SQL the backtick stays and a converted apostrophe inside a string is doubled.
 - **EDT-14 SQL tools.** Quoted list, number list, values for `IN` (brackets only), list on one line, back to plain lines, insert rows `('a','b'),` and `INSERT` statements from a header line. `'` is doubled (and `\` for MySQL and MariaDB); commas are not escaped; a column is unquoted only if all its values are plain numbers without a leading zero; `NULL` stays. Splitting asks for comma, semicolon or tab. T-SQL statements hold at most 1000 rows; Oracle gets one statement per row. Decisions and open tasks: [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md).
+- **EDT-15 Script conversion.** SQL tabs with the dialect T-SQL or PostgreSQL convert to the other one; the result opens in a new tab with that dialect, the source stays. Converted: row limits (`TOP` / `LIMIT` / `OFFSET`), quoted names, string joining, common functions (nulls, length, position, date parts, now, new id), casts, column data types, identity columns, temporary table names (to PostgreSQL), `GO`, table hints. Strings and comments are never changed. What cannot be converted gets a `TODO` comment and is counted in the status bar. Procedures, variables and other dialects are not converted.
 
 ## 5. Search (SRC)
 
@@ -190,4 +191,5 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | R-12 | Export to HTML and PDF, printing | |
 | R-13 | EditorConfig, spell check, snippets, symbol outline | |
 | R-14 | Translations; screen-reader support; plug-in API | |
-| R-15 | SQL script conversion between dialects and further SQL, text, JSON, XML and CSV tools | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |
+| R-15 | Script conversion for further dialects and further SQL, text, JSON, XML and CSV tools | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |
+| R-16 | Quick Open panel: favourite folders, recent files, search by name, include subfolders | [QUICK-OPEN.md](QUICK-OPEN.md) |

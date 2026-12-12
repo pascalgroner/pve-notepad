@@ -1018,3 +1018,21 @@ fn edt13_clean_up_works_on_any_file_and_on_the_selection() {
     h.app.clean_action(Clean::Trim, &ctx);
     assert_eq!(h.message(), "Nothing to change here");
 }
+
+#[test]
+fn edt15_converting_opens_the_result_in_a_new_tab() {
+    use super::tools::Sql;
+    use crate::core::sqltools::Dialect;
+    let mut h = Harness::with_files(&[("q.sql", b"SELECT TOP 3 [a] FROM dbo.t")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Convert, &ctx);
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.text(), "SELECT a FROM t LIMIT 3");
+    assert_eq!(h.app.dialect(h.app.active), Dialect::Postgres);
+    assert!(h.message().contains("PostgreSQL"), "{}", h.message());
+    h.app.sql_action(Sql::Convert, &ctx);
+    assert_eq!(h.text(), "SELECT TOP (3) a FROM t");
+    h.app.tabs[h.app.active].dialect = Some(Dialect::Oracle);
+    h.app.sql_action(Sql::Convert, &ctx);
+    assert_eq!(h.app.tabs.len(), 3, "other dialects are refused");
+}

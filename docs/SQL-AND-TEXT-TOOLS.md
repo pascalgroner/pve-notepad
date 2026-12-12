@@ -38,6 +38,7 @@ Xyz        'Xyz'           3        3
 - [x] SQL-3 Values that contain commas
 - [x] SQL-4 Insert rows
 - [x] SQL-5 Values for `IN`
+- [x] SQL-6 Convert between T-SQL and PostgreSQL, result in a new tab
 - [x] SQL-7 List back to plain lines
 - [x] SQL-8 List on one line
 - [x] SQL-9 `INSERT` statement from a header and rows (1000 rows each for T-SQL, one per row for Oracle)
@@ -49,9 +50,8 @@ Xyz        'Xyz'           3        3
 - [x] TXT-6 Typographic characters to plain
 
 ### Open
-- [ ] SQL-6 Convert a script to another dialect. Needed first: the source and target pairs that matter, and sample
-  scripts. Plan: common constructs (row limit, identifier quoting, string joining, date and null functions, data
-  types, auto-number columns), result in a new tab, unconverted places marked with a comment, no stored procedures.
+- [ ] SQL-18 Backlog: conversion for Oracle, MySQL, MariaDB, SQLite and ANSI SQL
+- [ ] SQL-19 Better conversion: `DATEDIFF`, variables and `IF`, procedures and functions, temporary tables to `#name`, review with your scripts
 - [ ] SQL-10 `UPDATE` statements from rows with a key column
 - [ ] SQL-11 `IN` lists split at 1000 values for Oracle
 - [ ] SQL-12 Rows as `SELECT ... UNION ALL`
