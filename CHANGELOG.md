@@ -3,6 +3,34 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
+## [0.9.54] - 2026-12-12
+
+First public release of PVE Notepad, a small, fast text editor for Windows, macOS and Linux with first-class Markdown.
+It is free and open source (MIT).
+
+### Highlights
+- **Keeps your files as they are:** line endings and encodings are preserved, and saving is atomic.
+- **Does not lose work:** closing asks about changes, and unsaved tabs come back after a crash or shutdown.
+- **Handles large files:** only what is visible is drawn.
+- **Markdown:** formatting bar, shortcuts, smart lists and tables, footnotes and reference links, checks with quick fixes, and a preview beside the source (Ctrl+Shift+M) or alone (Ctrl+Shift+U).
+- **Editing tools:** column mode, sort, align, wrap, line commands, regular-expression search and replace, bookmarks, folding.
+- **Highlighting** for about 30 languages, and colouring for log files.
+- **Command palette** (Ctrl+Shift+P) and shortcut overview (F1).
+
+### Downloads
+- **Windows:** `...-setup.exe` to install, or the `.zip` to run without installing. Choose `x64` for most PCs.
+- **macOS:** `...-macos-universal.zip` (Intel and Apple silicon).
+- **Linux:** `...-linux-x64.tar.gz`.
+- `SHA256SUMS` lists the checksum of every file.
+
+### Good to know
+- The programs are not code-signed: Windows SmartScreen and macOS will warn at the first start. See [how to install](https://github.com/pascalgroner/pve-notepad/blob/main/docs/DOWNLOADS.md).
+- Windows x64 is the most tested platform. macOS and Linux are built and tested automatically but little tried by hand.
+- The 32-bit and ARM builds are untested.
+- The network is used only to check for a new version: from About, and by the Windows installer when it starts.
+
+Author: Pascal Groner, PV Electronic. Supported by Claude Code.
+
 ## [0.9.53] - 2026-12-12
 
 ### Changed

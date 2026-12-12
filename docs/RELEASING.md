@@ -19,7 +19,7 @@
 3. Make sure `cargo test` and `cargo clippy --all-targets` pass and CI on `main` is green; run the [manual checklist](TESTING.md) for the platforms you can.
 4. Tag the commit that carries the version and push the tag:
    `git tag v0.9.41 && git push origin v0.9.41`. The tag must equal `v` + the version in `Cargo.toml`; the workflow checks this.
-5. The `Release` workflow builds all platforms, creates the GitHub release **v<version>** with one archive per platform plus
+5. The `Release` workflow runs only for such a tag. It builds all platforms, creates the GitHub release **v<version>** with one archive per platform plus
    `SHA256SUMS`, and writes `version.json` on the default branch (that is what File > About > Check new Version reads).
    If branch protection forbids the bot's push, merge a small pull request with the new `version.json` instead.
 6. Open the release page and check the archives and the text.

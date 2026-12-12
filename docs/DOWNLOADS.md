@@ -7,8 +7,8 @@ archive per platform and a `SHA256SUMS` file. The newest one is at
 | System | Archive | Notes |
 | --- | --- | --- |
 | Windows 10/11, 64-bit Intel/AMD | `pve-notepad-<version>-windows-x64-setup.exe` or `...-windows-x64.zip` | installer or portable; the right choice for most PCs |
-| Windows 32-bit | `...-windows-x86.zip` | not tested by the maintainer |
-| Windows on ARM | `...-windows-arm64.zip` | not tested by the maintainer |
+| Windows 32-bit | `...-windows-x86-setup.exe` or `...-windows-x86.zip` | not tested by the maintainer |
+| Windows on ARM | `...-windows-arm64-setup.exe` or `...-windows-arm64.zip` | not tested by the maintainer |
 | macOS (Intel and Apple silicon) | `...-macos-universal.zip` | contains `PVE Notepad.app`; built by CI, little tested |
 | Linux 64-bit Intel/AMD | `...-linux-x64.tar.gz` | built by CI, little tested |
 | Linux 32-bit | `...-linux-x86.tar.gz` | not tested by the maintainer |
