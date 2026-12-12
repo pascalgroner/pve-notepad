@@ -1,0 +1,57 @@
+# Releasing
+
+## Version numbers
+
+`<major>.<minor>.<build>`, currently `0.9.<build>`.
+
+- The **build number** counts development rounds. It is stored in `BUILD` and increases by one with every commit
+  through the pre-commit hook (`.githooks/pre-commit`, enable once with `git config core.hooksPath .githooks`).
+  `tools/bump_build.py` writes `major.minor.build` into `notepadpve/Cargo.toml` and `Cargo.lock`.
+- `SKIP_BUMP=1 git commit ...` skips the bump for one commit; `python tools/bump_build.py --set N` sets the number;
+  `--show` prints the current version.
+- Major and minor are changed by hand in `notepadpve/Cargo.toml` (for 1.0: set `1.0.<build>`).
+- The number shown in File > About comes from `Cargo.toml`.
+
+## Making a release
+
+1. Update `CHANGELOG.md`: add a section `## [<version>] - <date>` (the workflow uses it as the release text).
+2. Regenerate `THIRD-PARTY-NOTICES.md` if dependencies changed: `cd notepadpve && cargo metadata --format-version 1 --locked > ../meta.json`, then `python tools/gen_third_party.py meta.json` (delete `meta.json` afterwards).
+3. Make sure `cargo test` and `cargo clippy --all-targets` pass and CI on `main` is green; run the [manual checklist](TESTING.md) for the platforms you can.
+4. Tag the commit that carries the version and push the tag:
+   `git tag v0.9.41 && git push origin v0.9.41`. The tag must equal `v` + the version in `Cargo.toml`; the workflow checks this.
+5. The `Release` workflow builds all platforms, creates the GitHub release **v<version>** with one archive per platform plus
+   `SHA256SUMS`, and writes `version.json` on the default branch (that is what File > About > Check new Version reads).
+   If branch protection forbids the bot's push, merge a small pull request with the new `version.json` instead.
+6. Open the release page and check the archives and the text.
+
+## Download layout on GitHub
+
+Every version is one **GitHub release** (tag `v<version>`), so downloads are grouped by version and old versions stay available:
+
+```text
+releases/tag/v0.9.41
+  pve-notepad-0.9.41-windows-x64-setup.exe
+  pve-notepad-0.9.41-windows-x64.zip
+  pve-notepad-0.9.41-windows-x86.zip
+  pve-notepad-0.9.41-windows-arm64.zip
+  pve-notepad-0.9.41-macos-universal.zip
+  pve-notepad-0.9.41-linux-x64.tar.gz
+  pve-notepad-0.9.41-linux-x86.tar.gz
+  pve-notepad-0.9.41-linux-arm64.tar.gz
+  SHA256SUMS
+```
+
+[DOWNLOADS.md](DOWNLOADS.md) explains the archives for users. Binaries are never committed to the repository.
+
+## Windows installer
+
+The workflow builds one per Windows architecture. Locally, with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+`python tools/build_installer.py x64 notepadpve/target/release/notepadpve.exe dist`.
+The installer and File > About use one update address, `DEFAULT_UPDATE_URL` in `notepadpve/src/core/settings.rs`.
+**Before the first push**, check that it names the repository you actually created.
+
+## What is not automated
+
+- Signing: Windows executables are not code-signed (SmartScreen may warn); macOS builds are ad-hoc signed only, not notarised.
+  Windows x86/ARM64, Linux x86/ARM64 builds are untested by the maintainer, may need rework, and are marked optional in the workflow.
+- The update check shows the newest version; nothing is downloaded or installed automatically.

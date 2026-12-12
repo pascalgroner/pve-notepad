@@ -1,0 +1,73 @@
+<p align="center"><img src="branding/png/app-icon-128.png" width="96" alt="PVE Notepad icon"></p>
+
+# PVE Notepad
+
+A small, fast text editor for Windows, macOS and Linux. One executable, instant start, huge files, no lost work,
+and first-class Markdown. Free and open source (MIT).
+
+> Status: version 0.9.x, the road to 1.0. Windows x64 is the most tested platform; macOS and Linux are built by CI and little tried by hand. The 32-bit and ARM builds are untested and may need rework.
+
+## Why
+
+- **Lossless.** Line endings and encodings are kept exactly as found; saving is atomic. The status bar tells what was detected and why.
+- **Never lose work.** Changed documents are asked about before closing; unsaved tabs survive a crash or shutdown and come back at the next start (or, as a setting, every exit, without asking).
+- **Fast.** Virtualised view on a rope buffer: a 100 MB file opens in about a second and scrolls smoothly; idle CPU is near zero.
+- **Markdown at its best.** Formatting bar, shortcuts, smart lists and tables, reference links, footnotes, lint with quick fixes, live preview beside the source.
+- **Power tools.** Column mode, sort, align, wrap, modify lines, regex search and replace, bookmarks, folding, 30 languages with highlighting, log file colouring, command palette.
+- **Portable.** Settings, log and backups sit next to the program when its folder is writable.
+
+## Download
+
+Get the archive for your system from the [latest release](https://github.com/pascalgroner/pve-notepad/releases/latest)
+(Windows x64/x86/ARM64, macOS universal, Linux x64/x86/ARM64), unpack it and run `notepadpve`. Each release lists
+SHA256 checksums. Details and first-start notes for macOS and Linux: [docs/DOWNLOADS.md](docs/DOWNLOADS.md).
+
+## Quick start
+
+| | |
+| --- | --- |
+| Command palette | `Ctrl+Shift+P` |
+| All shortcuts | `F1` |
+| Find / replace | `Ctrl+F` / `Ctrl+H` (plain, backslash escapes, regular expressions) |
+| Column mode | `Alt+C` or `Alt+drag` |
+| Markdown preview: beside the source / alone | `Ctrl+Shift+M` / `Ctrl+Shift+U` |
+| Markdown formatting | bar below the menu, or `Ctrl+B`, `Ctrl+I`, `Ctrl+K`, `Ctrl+1..6` |
+| Settings | `Ctrl+,` |
+
+Command line: `notepadpve [options] [file[:line[:col]] ...]`, `-` reads standard input, `--wait` makes it usable as `$EDITOR`
+(see `notepadpve --help`).
+
+## Documentation
+
+- [Product requirements](docs/PRD.md) and [detailed specification](docs/SPECIFICATION.md) for version 1.0, including the requests for later versions
+- [Building from source](docs/BUILDING.md) (platforms, GUI libraries)
+- [Releasing](docs/RELEASING.md) (version and build number, workflow, download layout)
+- [Testing](docs/TESTING.md) (automated tests, manual checklist)
+- [AI-assisted development](docs/AI-DEVELOPMENT.md) (Claude Code setup, recommended plugins and skills)
+- [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security](SECURITY.md)
+- [Logo and brand guide](branding/BRAND-GUIDE.md)
+
+## Build
+
+```text
+cd notepadpve
+cargo build --release      # target/release/notepadpve
+cargo test
+```
+
+Rust 1.89 or newer. Linux needs a few system libraries, see [docs/BUILDING.md](docs/BUILDING.md).
+
+## Version numbers
+
+`0.9.<build>`: the build number grows by one with every development round (commit). `BUILD` holds it, `tools/bump_build.py` and
+the pre-commit hook in `.githooks/` keep `notepadpve/Cargo.toml` in step. Version 1.0 will reset the scheme to `1.0.<build>`.
+
+## Not affiliated
+
+PVE Notepad is an independent project. It is not affiliated with or endorsed by Proxmox Server Solutions GmbH or any other
+company whose products use the abbreviation PVE.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Third-party components and their licences: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Author: Pascal Groner. Company: PV Electronic. Supported by [Claude Code](https://claude.com/claude-code).

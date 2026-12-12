@@ -1,0 +1,188 @@
+# PVE Notepad: detailed specification (version 1.0)
+
+Companion of [PRD.md](PRD.md). Requirement ids (`FIL-3`, `MD-12`, ...) are stable and used by the tests and the
+manual checklist. "Shall" = required for 1.0 and implemented in 0.9.x; section 12 lists what is requested for later.
+Key labels use `Ctrl`; on macOS read `Cmd` (and `Option` for `Alt`).
+
+## 1. Architecture
+
+| Layer | Responsibility |
+| --- | --- |
+| `core` (no UI) | Document and editor model on a rope buffer, encoding and line-ending handling, search, text operations, syntax and Markdown helpers, settings, themes, hot-exit store, update check. Fully testable without a window. |
+| `ui` | Immediate-mode GUI (egui/eframe, OpenGL via glow): custom text view (virtualised, only visible rows are laid out), application shell (menus, tabs, panels, dialogs), find panel, command palette, settings window. |
+| `main` | Command-line parsing, single-instance hand-over, panic safety, window creation. |
+
+Design rules: the text lives in a rope (cheap snapshots and edits on huge files); all edits go through one editor
+type so undo is uniform; long work (load, backup) runs on worker threads; every index is clamped after the text
+changes; a panic inside one frame is caught, logged and the app continues (unsaved work is backed up first).
+
+## 2. Files (FIL)
+
+- **FIL-1 Open.** File dialog, drag and drop (many files, each in its own tab), command line, standard input (`-`). A file already open is activated, not opened twice. The first opened file replaces an empty, unmodified Untitled tab.
+- **FIL-2 Large files.** Loading runs on a worker thread with a progress bar; the view is virtualised. Target: 100 MB in about one second, scrolling at the display rate.
+- **FIL-3 Encoding detection.** Layers, first decisive wins: byte-order mark; user choice (Reload as); tags in the first and last 512 bytes (`coding:`, `encoding=`, `charset=`, XML declaration); strict UTF-8 validity; UTF-16 without BOM (NUL pattern); statistical detection; the default encoding (UTF-8). Pure ASCII is UTF-8. The status bar shows the encoding and, when it was not obvious, how it was decided (BOM, tag, guessed).
+- **FIL-4 Encodings.** All encodings of the `encoding_rs` set. Menu Encoding: reload as, save with encoding, UTF-8 with BOM. Characters that the target encoding cannot hold are reported before anything is written.
+- **FIL-5 Line endings.** LF, CRLF and CR are preserved exactly, mixed files stay mixed. Enter inserts the document's own ending (new documents: the platform default). Encoding menu > Convert line endings converts the whole document in one undo step. The status bar shows the ending, and flags mixed files.
+- **FIL-6 Save.** Atomic: write a temporary file next to the target, flush, replace. A failed save leaves the original untouched. Save, Save As, close prompts (Save / Don't save / Cancel) for a dirty tab.
+- **FIL-7 File watching.** Setting `file_watch`: `ask` (banner "changed on disk" with Reload / Ignore), `auto` (silent reload of clean files, banner for dirty ones), `off`. A deleted file is marked in the tab.
+- **FIL-8 Follow mode.** Toggle (Ctrl+Shift+F): appends of another process are shown and the view sticks to the end. Mutually exclusive with column mode.
+- **FIL-9 Syntax of paths.** `file:line:col` on the command line; Windows drive letters are never split.
+
+## 3. Tabs, session and hot exit (TAB)
+
+- **TAB-1 Tabs.** One window with a tab strip above the menu; new tab right of the active tab; dirty dot, tooltip with the full path; the strip scrolls and keeps the active tab in view.
+- **TAB-2 Switching.** Ctrl+Tab / Ctrl+Shift+Tab in most-recently-used order; Alt+1..9 jump to a tab; middle click closes; context menu: Close, Close Others, Close to the Right, Copy Path, Copy File Name. Closing the last tab leaves one empty tab.
+- **TAB-3 Backups and closing.** Unsaved tabs (including Untitled) are written to backup files 3 s after the last edit (at most every 30 s while typing, settings `backup_delay_ms`, `backup_max_interval_s`), on a worker thread, so a crash, kill or shutdown loses nothing. Setting `ask_on_close` (default on): closing a tab or the app with changed documents asks Save / Don't save / Cancel; "Don't save" drops the changes, the open files come back at the next start. Off (hot exit): closing the app writes the backups and shows no prompt; closing one tab still asks. A document whose text equals the saved text again (typed and deleted, changed back) counts as unchanged. Backups are atomic; a damaged backup is skipped with a message. Documents above 128 Mi characters are excluded and use the normal prompt.
+- **TAB-4 Restore.** At start the previous session is restored: tab order, active tab, caret and scroll, language, encoding and line ending, dirty state. If a file changed on disk after the backup, the tab shows a banner: Keep my version / Reload from disk / Save mine as. After a crash the notice says so. File menu > Clear hot-exit backups removes all backups. Setting `restore_session`.
+- **TAB-5 Single instance.** Setting `single_instance` (default on): a second start hands its files to the running window and exits; `-N/--new-instance` opens a separate window; `--wait` works across instances.
+- **TAB-6 Storage.** Settings, log and backups live next to the executable when that folder is writable (portable), otherwise in the user's data folder; `NOTEPADPVE_HOME` overrides.
+
+## 4. Editing (EDT)
+
+- **EDT-1 Selection and caret.** Stream selection with mouse (click, double click word, triple click line, drag, Shift+click) and keyboard; Select All, Unselect (Esc); smart Home/End; INS/OVR; selection size in the status bar.
+- **EDT-2 Undo and redo.** Per tab, with typing coalescing; every menu command is one undo step; undo restores the selection; saved state tracks the dirty flag.
+- **EDT-3 Clipboard.** Cut, copy, paste; Copy Add (append to the clipboard); Paste as Plain Text; Paste from History (recent copies made in the app); Clear Clipboard.
+- **EDT-4 Lines.** Duplicate, delete, move up/down, join, indent/unindent (Tab/Shift+Tab with selection), trim trailing whitespace, compress whitespace, remove blank lines, merge blank lines, strip first/last character, pad with spaces, tabify/untabify, remove duplicate lines.
+- **EDT-5 Case and text.** Uppercase, lowercase, invert, title case, sentence case; URL encode/decode, C-escape/unescape, character to hex and back, increase/decrease number.
+- **EDT-6 Comments and enclosure.** Toggle line comment (Ctrl+Q) and block comment per language; Enclose Selection With (presets and own text), Insert Tag (Alt+X).
+- **EDT-7 Complete word.** Ctrl+Enter completes the word at the caret from words in the document (in Markdown a task line toggles its checkbox instead).
+- **EDT-8 Modify, align, wrap, sort.** Modify Lines (prefix/suffix with numbering placeholders `$(I)`, `$(0I)`, `$(N)`, `$(L)`), Align Lines (modes in the dialog), Wrap to Column, Sort (ascending, descending, natural ascending/descending) and Remove Duplicate Lines.
+- **EDT-9 Bookmarks.** Toggle (Ctrl+F2), next (F2), previous (Shift+F2), clear all; shown in the margin.
+- **EDT-10 Column mode.** Alt+C or Alt+drag: box selection with one caret per row, typing/Backspace/Delete on every marked row, paste (line N to row N, else whole text into every row), copy/cut/delete the box, indent, case, Number Rows; Shift+Alt+arrows extend; Esc or a plain click leaves.
+- **EDT-11 Go to line.** Ctrl+G, line or `line:col`.
+- **EDT-12 Auto indent and brackets.** New lines copy the previous indent; matching brackets are highlighted; Ctrl+Backspace/Delete delete words (a selection is deleted instead).
+
+## 5. Search (SRC)
+
+- **SRC-1 Find panel.** Ctrl+F (find) and Ctrl+H (replace) open a docked panel; Esc closes it and returns to the text. Field history of 16 entries; selection (up to 500 characters, first line) prefills.
+- **SRC-2 Modes.** Plain text; backslash escapes (`\n \r \t \\ \xNN \uNNNN`); regular expression (Rust syntax, linear time). Options: match case, whole word, no wrap.
+- **SRC-3 Operations.** Find next (F3), previous (Shift+F3), find selection (Ctrl+F3), replace, replace all, replace in selection. Replace all and replace in selection are one undo step. Replacement in regex mode uses `$1`/`${name}`; `\1` is accepted.
+- **SRC-4 Feedback.** Live match count (up to 10 000, documents up to 5 million characters), all matches highlighted, inline error for an invalid pattern, "wrapped" notice.
+
+## 6. View (VEW)
+
+- **VEW-1 Highlighting.** Language by Markdown/extension/file name/first line, or chosen in the Language menu (30 languages, listed in the menu, with a short list on top). Documents above 4 MB are not highlighted. Log files get level, timestamp and common server-log colouring.
+- **VEW-2 Folding.** Fold margin, toggle at caret (Ctrl+Shift+[), toggle all, expand all; Markdown folds by headings, code by brackets/indent.
+- **VEW-3 Marks.** Indent guides, matching brackets, whitespace and tabs, line breaks (CR, LF, CRLF shown distinctly), current line, mark occurrences of the selection or word, long-line marker (column setting), line numbers, bookmarks.
+- **VEW-4 Word wrap.** Alt+Z; continuation rows keep the line's indent (hanging indent); Home/End act on the visual row.
+- **VEW-5 Zoom.** 10 to 500 %, Ctrl+wheel, Ctrl++/Ctrl+-/Ctrl+0 (in Markdown Ctrl+= and Ctrl+- change the heading level), status-bar slider.
+- **VEW-6 Themes.** System, light, dark, and user themes: TOML files in the `themes` folder next to the settings (base theme plus colour overrides, syntax colours). "Reload Themes" in the menu.
+- **VEW-7 Title.** Window title shows file name, file name and folder, or full path (setting).
+- **VEW-8 Narrow windows.** Below the width of the full menu the menus collapse into a hamburger menu; the status bar moves the zoom control above the info line.
+
+## 7. Markdown (MD)
+
+The Markdown menu, the formatting bar below the menu (shown only for Markdown tabs; buttons light up for the formats at
+the caret; every button has a tooltip) and the command palette ("Markdown: ...") offer the same commands.
+
+| Id | Command | Key |
+| --- | --- | --- |
+| MD-1 | Bold, Italic, Strikethrough, Inline Code, Highlight, Clear Formatting | Ctrl+B, Ctrl+I, Alt+Shift+5, Ctrl+E, Ctrl+Shift+H, Ctrl+\ |
+| MD-2 | Heading 1 to 6, increase/decrease level | Ctrl+1..6, Ctrl+=, Ctrl+- |
+| MD-3 | Blockquote, Fenced Code Block, Horizontal Rule | Ctrl+Shift+Q, Ctrl+Shift+K, Ctrl+Shift+R |
+| MD-4 | Unordered, ordered, task list; toggle task | Ctrl+Shift+8, Ctrl+Shift+7, Ctrl+Shift+T, Ctrl+Enter |
+| MD-5 | Insert table, format and align table, insert/delete row, insert column | Ctrl+Alt+T, Alt+Shift+F, Alt+Down, Alt+Shift+Backspace, Alt+Right |
+| MD-6 | Link (clipboard URL is used), image (file picker), reference link, footnote | Ctrl+K, Ctrl+Shift+I, Ctrl+Shift+L, Ctrl+Alt+F |
+| MD-7 | Next / previous problem, quick fix, show or hide problems list | F8, Shift+F8, Ctrl+., menu |
+| MD-8 | Preview beside the source or alone, drawn by the program itself: headings, emphasis, lists, tasks, quotes, code, tables, rules, links, local images | Ctrl+Shift+M, Ctrl+Shift+U, formatting bar, menu |
+
+- **MD-8 Preview.** Markdown documents only; the choice (`markdown_view` = `source`, `split`, `preview`) is remembered. Under 640 px window width the preview replaces the source. The preview follows the text after a short pause, scrolls together with the source, and a double-click on a block moves the caret to its line. Links open with a click: web and mail addresses in the system, files in a tab, `#name` at the heading. Nothing is loaded from the network, including network shares; web images show their address, HTML is shown as text. Images: PNG, JPEG, GIF up to 20 MB and 8192 px. Documents over 2 MB have no preview. Markdown commands are off while only the preview is shown.
+
+Insert Image opens the system's file dialog (PNG, JPEG, GIF, SVG, WebP, BMP), starting in the document's folder;
+cancelling changes nothing. The alt text is the selection, else the file name, and stays selected. The path is written
+with `/` and percent-encoding, relative to the document when the two share a folder, else in full (`file:///C:/...` for
+another Windows drive; full path for unsaved documents).
+
+Behaviour: commands toggle (a second press removes the format) and work on the word at the caret without a selection;
+Enter continues lists, task lists and quotes and ends an empty item; Tab/Shift+Tab nest list items or move between table
+cells (Tab in the last cell adds a row); all inserted line breaks use the document's ending. Shortcuts are active only in
+Markdown tabs and win over equal shortcuts of other commands there.
+
+**Lint rules** (squiggles red/amber/blue under the text, "N problems" in the status bar, list under the editor with Fix
+buttons; run 250 ms after typing, skipped above 2 MB; setting `markdown_lint`):
+
+| Rule | Level | Finding | Quick fix |
+| --- | --- | --- | --- |
+| MD001 | warning | heading level skips a level | set the next level |
+| MD002 | error | fenced code block never closed | add the closing fence |
+| MD003 | error | reference link without definition | add a stub definition at the end |
+| MD004 | info | reference definition never used | remove it |
+| MD005 | error | table rows with a different cell count | format and repair the table |
+| MD006 | warning | unclosed code span, bold or strikethrough | none |
+| MD007 | warning | relative link or image to a missing file | none |
+| MD008 | info | footnote defined more than once | renumber |
+
+Code blocks, indented code and code spans are never scanned.
+
+## 8. Application shell (APP)
+
+- **APP-1 Menus.** File, Edit, Lines, Bookmarks, Manipulation, Formatting, Sort, Column, Markdown, Language, Encoding, View, Help. Each topic has its own recognisably named menu; right-aligned shortcuts; the File menu starts with the command palette and ends with About and Exit.
+- **APP-2 Action bar.** Icons in the tab row: Save, Undo, Redo, Find, Follow, Column, history; same actions as the menus.
+- **APP-3 Command palette.** Ctrl+Shift+P: fuzzy search over every command with its shortcut; includes Markdown, languages, encodings and themes.
+- **APP-4 Shortcut overview.** F1: every command with its key, grouped, with a filter.
+- **APP-5 Settings.** Ctrl+, opens one window with sections Files, View, Advanced and a search box; changes apply and are saved at once to `notepadpve.toml` next to the program (keys: `zoom`, `markdown_view`, `ask_on_close`, `restore_session`, `backup_delay_ms`, `backup_max_interval_s`, `default_encoding`, `theme`, `title_format`, `line_numbers`, `highlight_syntax`, `file_watch`, `word_wrap`, `single_instance`, `update_url`, `indent_guides`, `match_braces`, `folding`, `markdown_lint`, `show_whitespace`, `show_eol`, `highlight_current_line`, `mark_occurrences`, `long_line_column`, window size). An unreadable file is renamed `.bad` and replaced by defaults with a notice.
+- **APP-6 Status bar.** Message, position (line, column), selection size, encoding (with origin), line ending, language, problem count, INS/OVR, zoom.
+- **APP-7 About.** Name, description, version (`0.9.<build>`), author, company, support credit, link, Check new Version (see 9), third-party notices.
+- **APP-8 Branding.** App icon (window, taskbar, executable resource on Windows), logo kit in `branding/`.
+- **APP-9 Windows installer** (optional; the zip stays portable). `packaging/windows/installer.iss` (Inno Setup 6):
+  - When it starts it asks the update address (see 9) once, waiting at most 4 s. If a newer version is published it offers to open the download page instead; offline, slow or unreadable answers are ignored. Silent setup only logs the result.
+  - Install for all users (default, `Program Files\pve-notepad`, no space) or only for the current user; the folder can be changed.
+  - Option "Add to PATH" (off).
+  - Option "Open with" entries for every file type the editor knows (on).
+  - File types page: ticked types get "Open with PVE Notepad" on right-click and open in it on double-click; `.md`, `.log`, `.txt` are ticked. A default app the user already chose in Windows stays (Windows does not let programs replace it).
+  - An update keeps the choices; uninstalling removes the entries and the PATH entry and restores the previous file type defaults.
+
+## 9. Update check (UPD)
+
+On request only (never in the background): File > About > Check new Version downloads the JSON file named by the
+setting `update_url` over HTTPS with the system `curl` (4 s timeout, 64 KB limit) and compares versions. The file has
+the form `{"version": "0.9.50", "url": "<releases page>", "notes": "<text>"}`. Nothing is sent except the request.
+The default address is the `version.json` of the public repository.
+
+## 10. Command line (CLI)
+
+```text
+notepadpve [options] [file[:line[:col]] ...]
+  -n, --line N        go to line N (last file given, or the next one)
+  -c, --column N      go to column N
+  +N                  same as --line N
+  -                   read standard input into a new tab
+  -w, --wait          do not exit until the tabs opened by this command are closed
+      --no-restore    start without the previous session (also --new-session)
+  -N, --new-instance  separate window instead of the running one
+  -h, --help   -V, --version
+      --register-file-types | --unregister-file-types   (Windows: "Open with" entries)
+```
+
+The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable command line.
+
+## 11. Non-functional requirements (NFR)
+
+| Id | Requirement |
+| --- | --- |
+| NFR-1 Performance | Cold start under 100 ms to first frame; 100 MB opens in about 1 s; frame work below 1 ms when scrolling; idle CPU about 0 %. |
+| NFR-2 Reliability | No data loss on crash or kill (hot exit); atomic save; a panic in one frame does not end the app; crash log with backtrace next to the program. |
+| NFR-3 Size | Release binary under 8 MB per platform; no runtime dependencies besides the system graphics driver (and `curl` for the update check). |
+| NFR-4 Portability | Targets: Windows 10/11, current macOS, Linux with X11 or Wayland and OpenGL 2.1+. Verified so far on Windows; macOS and Linux are built and tested by the CI workflow. |
+| NFR-5 Privacy | No telemetry; no network access except the explicit update check; backups are plain text on the user's disk (documented). |
+| NFR-6 Quality | Unit, property and headless UI tests run on every commit; clippy clean; manual checklist per release. |
+| NFR-7 Accessibility | Every function reachable by keyboard; high-DPI aware; limits of the GUI toolkit for screen readers documented. |
+
+## 12. Requests for next versions
+
+| Id | Request | Notes |
+| --- | --- | --- |
+| R-1 | Regex helper: pattern library, test field, token explanation, cheat sheet, before/after preview | uses the same engine as the find panel |
+| R-2 | Advanced regex engine (look-around, back-references) as an option | feature flag already prepared |
+| R-3 | Recent files, pinned tabs, reopen closed tab, drag to reorder, tab overflow list | |
+| R-4 | Follow link (Ctrl+click) to URLs, files and definitions; convert inline link to reference link and back | |
+| R-5 | Insert-table size picker; add/remove column left; column alignment cycling | |
+| R-6 | Hover text for squiggles; lint rule configuration | |
+| R-7 | Find in all open tabs; find and replace in files | |
+| R-8 | Rebindable shortcuts, conflict view; save policy for line endings; backup copy on save | |
+| R-9 | macOS app bundle with document types and Open With; Linux desktop entry and AppImage; signed Windows installer | |
+| R-10 | Markdown hybrid styled view (live view); the split preview is MD-8 | design in [MARKDOWN-PREVIEW.md](MARKDOWN-PREVIEW.md) |
+| R-11 | Multi-cursor, select next occurrence, split view of one file, persisted undo history | |
+| R-12 | Export to HTML and PDF, printing | |
+| R-13 | EditorConfig, spell check, snippets, symbol outline | |
+| R-14 | Translations; screen-reader support; plug-in API | |

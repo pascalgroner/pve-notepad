@@ -1,0 +1,157 @@
+# Testing
+
+## Automated
+
+`cd notepadpve && cargo test` (about 250 tests, a few seconds) and `cargo clippy --all-targets` must pass; CI runs both on Windows, Linux and macOS.
+
+| Layer | What it covers |
+| --- | --- |
+| Unit tests | encoding detection, line endings, text operations, search and regex translation, Markdown helpers, lint rules, themes, settings, command line, update reply parsing |
+| Editor command tests | every editing command on a headless editor: text and selection in, text and selection out, undo steps |
+| Property tests (`proptest`) | byte-exact load/save round trip across encodings and line-ending mixes, undo identity, random key storms without panics |
+| Headless UI tests | the custom text view driven with injected key and mouse events (wrap, folding, caret movement, column mode) |
+| Hot-exit tests | backup, restore and corruption handling of the session store |
+| Application tests | the whole app on a temporary folder: tabs, files, session restore, keys, status bar, Markdown (`src/ui/app/tests.rs`) |
+| Program tests | the built binary: `--version`, `--help`, exit code of a bad command line (`tests/cli.rs`) |
+
+Rule: a bug that is found later gets a test before the fix. Performance numbers: `cargo run --release --example stage_timing -- <file>`.
+
+## Traceability: specification to tests
+
+Every requirement id of [SPECIFICATION.md](SPECIFICATION.md) has a row here (`tests/spec_coverage.rs` fails otherwise).
+"app" tests are in `src/ui/app/tests.rs` and drive the whole application headlessly; their names start with the id.
+"Manual" names the part of the checklist below that automated tests cannot reach (native dialogs, system clipboard,
+window manager, real hardware).
+
+| Id | Automated | Manual |
+| --- | --- | --- |
+| FIL-1 | app `fil1_*`; `cli` unit tests | C: Open dialog |
+| FIL-2 | app `fil2_*`; `core::fileio` progress test | C: 100 MB timing |
+| FIL-3 | `core::encoding`; app `fil3_fil4_*` | C: visual check of CJK text |
+| FIL-4 | `core::encoding`, `core::document` round trips; app `fil3_fil4_*`, `fil4_*` | C: Encoding menu |
+| FIL-5 | `core::eol`, `core::document`; app `fil5_fil6_*` | C: hex check |
+| FIL-6 | `core::fileio`; app `fil5_fil6_*`, `fil6_*` | C: read-only and network targets, Save As dialog |
+| FIL-7 | app `fil7_*` | C: banner buttons |
+| FIL-8 | `core::follow`; app `fil8_*` | C: growing log |
+| FIL-9 | `cli` `location_suffixes`; app `fil9_*` | |
+| TAB-1 | app `tab1_tab2_*` | D: strip scrolling, tooltip |
+| TAB-2 | app `tab1_tab2_*`, `fil6_tab2_*` | D: middle click, context menu |
+| TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown |
+| TAB-4 | app `tab3_tab4_*`, `tab4_*` | D |
+| TAB-5 | `instance` unit tests; app `tab5_*` | D: two real processes |
+| TAB-6 | `paths` unit tests; app `tab6_*` | G: portable folder |
+| EDT-1 | `core::editor` movement and selection; `ui::editor_view` mouse tests; app `app6_*` | B |
+| EDT-2 | `core::editor` undo tests, random-operation test | |
+| EDT-3 | `core::editor` cut lines | A: clipboard commands and paste history (system clipboard) |
+| EDT-4 | `core::editor`, `core::textops` | |
+| EDT-5 | `core::textops` | |
+| EDT-6 | `core::editor` comment and enclose; app `edt6_*`; `core::textops` tag pairs | Enclose and Insert Tag dialogs |
+| EDT-7 | `ui::editor_view` completion test; `core::textops` candidates | |
+| EDT-8 | `core::editor`, `core::textops`; app `edt8_edt10_vew4_*` | dialog fields |
+| EDT-9 | `core::editor` bookmarks; app `edt9_edt11_*`, `edt_keys_with_extra_modifiers_*` | margin marks |
+| EDT-10 | `core::editor` column tests; `ui::editor_view` column tests; app `edt8_edt10_vew4_*` | B: Alt+drag |
+| EDT-11 | `core::editor` goto; app `edt9_edt11_*` | |
+| EDT-12 | `core::editor` newline, matching brace, word delete | |
+| SRC-1 | `ui::find_panel`; app `src1_*` | E |
+| SRC-2 | `core::search` | E |
+| SRC-3 | `core::search`, `ui::find_panel`; app `src3_*` | |
+| SRC-4 | `ui::find_panel` | E: large file |
+| VEW-1 | `core::highlight`, `core::logfmt` | B: colours |
+| VEW-2 | `core::fold`; `ui::editor_view` folding tests | |
+| VEW-3 | `ui::editor_view` view-marks test | B |
+| VEW-4 | `ui::editor_view` wrap tests; app `edt8_edt10_vew4_*` | B |
+| VEW-5 | `ui::zoom`; app `vew5_*` | B: Ctrl+wheel |
+| VEW-6 | `core::theme`; app `vew6_vew7_*` | B, G: system theme |
+| VEW-7 | app `vew6_vew7_*` | |
+| VEW-8 | app `vew8_app1_*` | G: opening the hamburger menu |
+| MD-1 | `core::editor::md`; app `md_bar_and_shortcuts_*` | F |
+| MD-2 | `core::editor::md`; app `md_bar_and_shortcuts_*` | F |
+| MD-3 | `core::editor::md`; app `md_bar_and_shortcuts_*` | F |
+| MD-4 | `core::editor::md`, `core::mdtext`, `ui::editor_view` Enter/Tab; app `md_bar_and_shortcuts_*` | F |
+| MD-5 | `core::editor::md`, `core::mdtext`; app `md5_*` | F |
+| MD-6 | `core::editor::md` links and images, `core::mdtext` image paths; app `md6_*` (picker replaced) | F: Ctrl+K with a real clipboard URL; Ctrl+Shift+I on each system (dialog, filter, cancel) |
+| MD-7 | app `md7_*` | F: problems list buttons |
+| MD-8 | `core::mdrender` blocks, lines and link targets; app `md8_*` (split, preview only, narrow window, images, links, scroll sync) | F: look of headings, tables, code and images; Ctrl+Shift+M and Ctrl+Shift+U on each system; click a web link |
+| MD001 | `core::mdlint` | |
+| MD002 | `core::mdlint` | |
+| MD003 | `core::mdlint` | |
+| MD004 | `core::mdlint` | |
+| MD005 | `core::mdlint` | |
+| MD006 | `core::mdlint` | |
+| MD007 | `core::mdlint` | |
+| MD008 | `core::mdlint` | |
+| APP-1 | app `vew8_app1_*` | every menu entry by click |
+| APP-2 | | G: action bar icons |
+| APP-3 | `ui::app::palette` matching; app `app3_app4_*` | |
+| APP-4 | app `app3_app4_*` | |
+| APP-5 | `core::settings`; app `app5_*`, `tab6_*` | G: each setting |
+| APP-6 | app `app6_*` | |
+| APP-7 | app `app7_upd_*` | G: third-party notices, link |
+| APP-8 | | G: icons |
+| APP-9 | `tests/installer.rs` (file types, defaults) | G: install, update and uninstall with the options; right-click and double-click; PATH; newer-version prompt |
+| UPD | `core::update`; app `app7_upd_*` | G: real download |
+| CLI | `cli` unit tests; `tests/cli.rs` | Windows file-type registration |
+| NFR-1 | | H (and `examples/stage_timing`) |
+| NFR-2 | `ui::editor_view` random key storm; app `tab3_*`, `tab4_*` | D: forced panic and kill |
+| NFR-3 | | H: release binary size |
+| NFR-4 | CI on Windows, Linux, macOS | G |
+| NFR-5 | `core::update` https-only | |
+| NFR-6 | the whole suite and clippy in CI | |
+| NFR-7 | keys of the app tests | H |
+
+## Manual checklist (before each release)
+
+Record: version, OS and version, keyboard layout, display scale, tester, date, notes on failures.
+
+**A. Input**
+- [ ] Typing is not dropped or doubled at speed; key repeat feels normal.
+- [ ] AltGr characters (`@ # | \ { } [ ] ~ €`) type correctly in the editor and the find field (Swiss German, German, French, US-International).
+- [ ] Dead keys and compose sequences work; Alt+Shift does not switch the keyboard language unintentionally (column mode).
+- [ ] IME (Japanese, Chinese Pinyin, Korean): composition at the caret, Enter commits without a new line.
+- [ ] Emoji and combining marks move and delete by one character.
+- [ ] Shortcuts from the overview (F1) work and show the right modifier (Ctrl or Cmd).
+
+**B. Mouse and view**
+- [ ] Click, double click (word), triple click (line), Shift+click, drag; Alt+drag column selection.
+- [ ] Ctrl+wheel zooms; trackpad scrolling is smooth; 100 MB file scrolls without flashes.
+- [ ] Word wrap keeps indent; very long lines do not hang.
+- [ ] Light and dark themes: selection, current line, squiggles, status bar, banners are readable.
+
+**C. Files**
+- [ ] Open by dialog, drag and drop (one, many), command line, double click, `file:line:col`, stdin.
+- [ ] UTF-8, UTF-8 BOM, UTF-16, Windows-1252, Shift_JIS, GBK display correctly; Reload as fixes a wrong guess.
+- [ ] Mixed line endings stay mixed after save (check with a hex viewer); Convert is one undo step.
+- [ ] Save to a read-only file, read-only folder, network drive: clear message, original intact, no stray temp file.
+- [ ] 100 MB file opens with progress and stays responsive.
+- [ ] External change: banner appears; Reload / Ignore; follow mode on a growing log.
+
+**D. Tabs and hot exit**
+- [ ] Same file twice activates the tab; Ctrl+Tab order; Alt+1..9; closing the last tab leaves one empty tab.
+- [ ] Change two tabs, choose Exit: the prompt names them; Save all, Don't save and Cancel each do what they say; change a tab and undo by hand: no prompt.
+- [ ] With "Ask to save changes before closing" off: type in three tabs (untitled, existing file, new unsaved file), choose Exit: no prompt; restart restores all.
+- [ ] Kill the process while typing; restart restores the text and says it recovered.
+- [ ] Shut down or log off with unsaved tabs; restore after boot.
+- [ ] Edit the file elsewhere after the backup: the banner offers Keep mine / Reload / Save mine as.
+- [ ] Two instances: the second hands its file to the first; `--new-instance` opens a separate window; `--wait` returns when the tab is closed.
+
+**E. Search**
+- [ ] Find as you type highlights and counts on a large file without freezing; Esc returns to the text.
+- [ ] Plain, backslash and regex modes; invalid regex shows an error; Replace All on many matches is one undo step.
+
+**F. Markdown**
+- [ ] Formatting bar buttons light up at the caret; every shortcut works; Ctrl+Enter toggles a task line.
+- [ ] Lists continue and end; tables format and navigate with Tab; paste URL on Ctrl+K.
+- [ ] Lint squiggles appear shortly after typing; the problems list jumps and Fix works; F8 / Shift+F8 / Ctrl+. work.
+- [ ] A CRLF file keeps CRLF after smart edits.
+
+**G. Platform**
+- [ ] Windows: title bar follows light/dark, per-monitor DPI, exe icon, no console window.
+- [ ] macOS: Cmd shortcuts, menu bar, Retina scaling, first start after "Open anyway", Cmd+Q asks about changed documents.
+- [ ] Linux: X11 and Wayland start, file dialog opens through the portal, window icon shows.
+- [ ] Portable mode: settings next to the program; nothing in the user profile.
+- [ ] Narrow window (about 560 px): hamburger menu and the stacked status bar.
+- [ ] About: version matches the release; Check new Version reports correctly for newer, equal and unreachable.
+
+**H. Accessibility and performance**
+- [ ] Every panel is usable with the keyboard; 200 % scale is not clipped; note what a screen reader announces.
+- [ ] Cold start under 100 ms to first frame; idle CPU about 0 %; no memory growth over 10 minutes; binary under 8 MB.

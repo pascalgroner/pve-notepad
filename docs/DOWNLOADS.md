@@ -1,0 +1,38 @@
+# Downloads
+
+All versions are on the [releases page](https://github.com/pascalgroner/pve-notepad/releases); each release (`v0.9.<build>`) holds one
+archive per platform and a `SHA256SUMS` file. The newest one is at
+[releases/latest](https://github.com/pascalgroner/pve-notepad/releases/latest).
+
+| System | Archive | Notes |
+| --- | --- | --- |
+| Windows 10/11, 64-bit Intel/AMD | `pve-notepad-<version>-windows-x64-setup.exe` or `...-windows-x64.zip` | installer or portable; the right choice for most PCs |
+| Windows 32-bit | `...-windows-x86.zip` | not tested by the maintainer |
+| Windows on ARM | `...-windows-arm64.zip` | not tested by the maintainer |
+| macOS (Intel and Apple silicon) | `...-macos-universal.zip` | contains `PVE Notepad.app`; built by CI, little tested |
+| Linux 64-bit Intel/AMD | `...-linux-x64.tar.gz` | built by CI, little tested |
+| Linux 32-bit | `...-linux-x86.tar.gz` | not tested by the maintainer |
+| Linux ARM64 | `...-linux-arm64.tar.gz` | not tested by the maintainer |
+
+## Install
+
+**Windows installer** (`...-setup.exe`): for all users or only you, choose the folder, optionally add to PATH and pick the file
+types it opens (`.md`, `.log`, `.txt` are ticked). When it starts it looks for a newer version (4 seconds at most).
+
+**Portable** (all systems): unpack the archive anywhere and run the program; keep the folder writable to use portable mode
+(settings, log and backups next to the program), or put it below `Program Files`/`/usr/local/bin` and the settings go to your user data folder.
+
+- **Windows:** Windows SmartScreen may warn about an unsigned program: "More info", "Run anyway". Optional: `notepadpve.exe --register-file-types` adds "Open with" entries.
+- **macOS:** the app is not notarised. First start: right-click `PVE Notepad.app`, "Open", confirm; or in a terminal
+  `xattr -dr com.apple.quarantine "PVE Notepad.app"`. Move it to Applications if you like.
+- **Linux:** `tar xzf pve-notepad-<version>-linux-x64.tar.gz`, run `./notepadpve`. For a menu entry copy `notepadpve.desktop` to
+  `~/.local/share/applications/` and `notepadpve.png` to `~/.local/share/icons/`, and set `Exec=` to the full path.
+  Needs OpenGL and, for file dialogs, an XDG desktop portal.
+
+## Check the download
+
+```text
+sha256sum -c SHA256SUMS --ignore-missing          # Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing      # macOS
+Get-FileHash .\pve-notepad-<version>-windows-x64.zip   # Windows PowerShell, compare with SHA256SUMS
+```

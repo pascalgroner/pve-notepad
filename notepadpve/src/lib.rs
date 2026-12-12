@@ -1,0 +1,9 @@
+//! notepadpve core library (headless, no GUI dependencies).
+
+pub mod applog;
+pub mod cli;
+pub mod instance;
+pub mod core;
+pub mod paths;
+pub mod platform;
+pub mod ui;

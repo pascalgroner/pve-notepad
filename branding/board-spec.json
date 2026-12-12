@@ -1,0 +1,35 @@
+{
+  "brand": "PVE Notepad",
+  "tagline": "Rust based notepad",
+  "brief": "A fast, compact, cross-platform text editor with first-class Markdown. It should feel quick, calm and technical: a tool for people who write and code all day.",
+  "adjectives": ["fast", "compact", "precise", "calm"],
+  "criteria": "Success: recognisable at 16 px, works in one colour, says text editor without the usual document cliche, fits the Windows 11 look.",
+  "industry": "software",
+  "nav": ["Features", "Markdown", "Download"],
+  "brand_color": "#1C2745",
+  "tile_color": "#1C2745",
+  "greyscale": false,
+  "final": true,
+  "designer": "Pascal Groner, PV Electronic · supported by Claude Code",
+  "round": 1,
+  "concepts": [
+    {
+      "name": "Caret P",
+      "symbol": "svg/symbol-light.svg",
+      "lockup": "svg/lockup-horizontal-light.svg",
+      "symbol_on_tile": "svg/symbol-dark.svg",
+      "lockup_on_tile": "svg/lockup-horizontal-dark.svg",
+      "symbol_on_dark": "svg/symbol-dark.svg",
+      "lockup_on_dark": "svg/lockup-horizontal-dark.svg",
+      "idea": "A text caret turns into the P of PVE and hangs over an outlined page.",
+      "rationale": [
+        "The I-beam serifs of the P are the text caret: an editor without drawing a pencil",
+        "The thin grey page outline stays quiet so the orange P is the identifier",
+        "Holds up in one colour and at 16 px thanks to a dedicated small-size cut",
+        "Wordmark is set in Hack, the editor font used inside the app"
+      ]
+    }
+  ],
+  "recommendation": "Caret P on the navy tile as the app icon; the horizontal lockup for the README, About page and release notes.",
+  "next_steps": ["Use the small-size cut for 16 to 32 px", "Check the trademark situation before the public release"]
+}

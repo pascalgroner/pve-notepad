@@ -1,0 +1,958 @@
+//! Headless tests of the application shell against the specification (docs/SPECIFICATION.md).
+//! A real `App` runs on a temporary data folder; frames are driven with injected events and the
+//! painted text is read back. No window, no native dialog and no system clipboard is used.
+//! Test names start with the requirement id they cover.
+
+use super::*;
+use std::fs;
+use std::sync::atomic::AtomicUsize;
+
+struct Harness {
+    app: App,
+    ctx: egui::Context,
+    dir: PathBuf,
+    size: egui::Vec2,
+    /// Removed on drop unless another harness takes the folder over (session restore tests).
+    owns_dir: bool,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if self.owns_dir {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+fn temp_dir() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("pven_app_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn options(dir: &Path) -> Options {
+    Options { paths: AppPaths::with_dir(dir.to_path_buf()), settings: Settings::default(), targets: Vec::new(), stdin_text: None, wait: false, single_instance: false, restore: true }
+}
+
+fn target(p: &Path) -> crate::cli::Target {
+    crate::cli::Target { path: p.to_path_buf(), line: None, col: None }
+}
+
+impl Harness {
+    fn start(dir: PathBuf, opts: Options) -> Harness {
+        let ctx = test_ctx();
+        let app = App::new(&ctx, opts);
+        let mut h = Harness { app, ctx, dir, size: egui::vec2(1100.0, 700.0), owns_dir: true };
+        h.settle();
+        h
+    }
+
+    fn new() -> Harness {
+        let dir = temp_dir();
+        let o = options(&dir);
+        Harness::start(dir, o)
+    }
+
+    /// An application with these files (name, content) already open.
+    fn with_files(files: &[(&str, &[u8])]) -> Harness {
+        let dir = temp_dir();
+        let mut o = options(&dir);
+        for (name, content) in files {
+            let p = dir.join(name);
+            fs::write(&p, content).unwrap();
+            o.targets.push(target(&p));
+        }
+        Harness::start(dir, o)
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)), events, ..Default::default() };
+        let app = &mut self.app;
+        self.ctx.run(input, |c| app.update_inner(c))
+    }
+
+    /// Run frames until every file has loaded.
+    fn settle(&mut self) {
+        for _ in 0..1000 {
+            self.frame(Vec::new());
+            if self.app.tabs.iter().all(|t| t.loading.is_none()) {
+                self.frame(Vec::new()); // one more: language detection and layout of the loaded text
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("files did not finish loading");
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) -> egui::FullOutput {
+        let out = self.frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        self.frame(Vec::new());
+        out
+    }
+
+    fn type_text(&mut self, s: &str) {
+        self.frame(vec![egui::Event::Text(s.to_owned())]);
+    }
+
+    /// All text painted in one frame.
+    fn screen(&mut self) -> String {
+        fn walk(s: &egui::Shape, out: &mut String) {
+            match s {
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        self.frame(Vec::new());
+        let full = self.frame(Vec::new());
+        let mut out = String::new();
+        full.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    fn text(&self) -> String {
+        self.app.tabs[self.app.active].view.editor.text().replace("\r\n", "\n")
+    }
+
+    fn name(&self) -> String {
+        self.app.tabs[self.app.active].name()
+    }
+
+    fn head(&self) -> usize {
+        self.app.tabs[self.app.active].view.editor.sel.head
+    }
+
+    fn message(&self) -> &str {
+        self.app.message.as_deref().unwrap_or("")
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// Force the once-a-second file watcher to look now.
+    fn watch_now(&mut self) {
+        self.app.last_watch = Instant::now() - Duration::from_secs(5);
+        self.frame(Vec::new());
+        self.settle();
+    }
+}
+
+fn cmd() -> Modifiers {
+    Modifiers::COMMAND
+}
+
+fn cmd_shift() -> Modifiers {
+    Modifiers::COMMAND | Modifiers::SHIFT
+}
+
+// ---- files ----
+
+#[test]
+fn fil1_files_open_in_tabs_replace_the_empty_one_and_never_twice() {
+    let mut h = Harness::with_files(&[("a.txt", b"alpha")]);
+    assert_eq!((h.app.tabs.len(), h.text().as_str()), (1, "alpha"), "the empty Untitled tab was replaced");
+    let b = h.path("b.txt");
+    fs::write(&b, "beta").unwrap();
+    let a = h.path("a.txt");
+    let ctx = h.ctx.clone();
+    h.app.open_paths(&ctx, vec![b, a]);
+    h.settle();
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.name(), "a.txt", "an open file is activated, not opened again");
+    let (missing, folder) = (h.path("nope.txt"), h.dir.clone());
+    h.app.open_paths(&ctx, vec![missing]);
+    assert!(h.message().contains("file not found"), "{}", h.message());
+    h.app.open_paths(&ctx, vec![folder]);
+    assert!(h.message().contains("is a folder"), "{}", h.message());
+    assert_eq!(h.app.tabs.len(), 2);
+}
+
+#[test]
+fn fil1_dropped_files_open_each_in_its_own_tab() {
+    let mut h = Harness::new();
+    let (a, b) = (h.path("1.txt"), h.path("2.txt"));
+    fs::write(&a, "1").unwrap();
+    fs::write(&b, "2").unwrap();
+    let dropped = [a, b].map(|p| egui::DroppedFile { path: Some(p), ..Default::default() }).to_vec();
+    let input = egui::RawInput { dropped_files: dropped, ..Default::default() };
+    let app = &mut h.app;
+    let _ = h.ctx.run(input, |c| app.update_inner(c));
+    h.settle();
+    assert_eq!(h.app.tabs.len(), 2);
+}
+
+#[test]
+fn fil1_standard_input_becomes_a_new_unsaved_tab() {
+    let dir = temp_dir();
+    let mut o = options(&dir);
+    o.stdin_text = Some("piped\ntext".to_owned());
+    let h = Harness::start(dir, o);
+    assert_eq!(h.text(), "piped\ntext");
+    assert!(h.app.tabs[h.app.active].dirty());
+}
+
+#[test]
+fn fil9_line_and_column_from_the_command_line() {
+    let dir = temp_dir();
+    let p = dir.join("f.txt");
+    fs::write(&p, "one\ntwo\nthree\n").unwrap();
+    let mut o = options(&dir);
+    o.targets.push(crate::cli::Target { path: p, line: Some(2), col: Some(3) });
+    let h = Harness::start(dir, o);
+    assert_eq!(h.head(), 6, "line 2, column 3");
+}
+
+#[test]
+fn fil2_large_files_load_on_a_worker_thread() {
+    let dir = temp_dir();
+    let p = dir.join("big.txt");
+    let line = "0123456789 abcdefghij klmnopqrst uvwxyz\n";
+    fs::write(&p, line.repeat(100_000)).unwrap(); // about 4 MB
+    let ctx = test_ctx();
+    let mut o = options(&dir);
+    o.targets.push(target(&p));
+    let app = App::new(&ctx, o);
+    assert!(app.tabs[0].loading.is_some(), "the window does not wait for the file");
+    let mut h = Harness { app, ctx, dir, size: egui::vec2(1100.0, 700.0), owns_dir: true };
+    h.settle();
+    assert_eq!(h.app.tabs[0].view.editor.line_count(), 100_001);
+}
+
+#[test]
+fn fil3_fil4_encoding_is_shown_and_can_be_changed_on_reload() {
+    let mut h = Harness::with_files(&[("l.txt", b"Gr\xfc\xdfe")]);
+    assert!(h.screen().contains("(Guessed)"), "a guessed encoding says so in the status bar");
+    let ctx = h.ctx.clone();
+    h.app.reload_as(&ctx, 0, encoding_rs::WINDOWS_1252);
+    h.settle();
+    assert_eq!(h.text(), "Gr\u{fc}\u{df}e");
+    h.type_text("x");
+    h.app.reload_as(&ctx, 0, encoding_rs::UTF_8);
+    assert!(h.message().contains("Save or close your changes"), "{}", h.message());
+}
+
+#[test]
+fn fil4_unrepresentable_text_is_reported_and_nothing_is_written() {
+    let mut h = Harness::with_files(&[("u.txt", "plain".as_bytes())]);
+    h.type_text("\u{6f22}");
+    let ok = h.app.save_tab(0, false, Some((encoding_rs::WINDOWS_1252, Bom::None)));
+    assert!(!ok);
+    assert!(h.message().contains("cannot be represented"), "{}", h.message());
+    assert_eq!(fs::read(h.path("u.txt")).unwrap(), b"plain");
+    assert_eq!(h.app.tabs[0].view.editor.doc.meta.encoding, encoding_rs::UTF_8, "encoding is kept");
+}
+
+#[test]
+fn fil5_fil6_saving_keeps_mixed_line_endings_and_clears_the_dirty_flag() {
+    let mut h = Harness::with_files(&[("m.txt", b"a\r\nb\nc\rd")]);
+    h.type_text(">");
+    assert!(h.app.tabs[0].dirty());
+    h.key(Key::S, cmd());
+    assert_eq!(fs::read(h.path("m.txt")).unwrap(), b">a\r\nb\nc\rd");
+    assert!(!h.app.tabs[0].dirty());
+    assert!(h.message().starts_with("Saved "), "{}", h.message());
+}
+
+#[test]
+fn fil6_a_failed_save_leaves_the_original_untouched() {
+    let mut h = Harness::with_files(&[("k.txt", b"keep")]);
+    h.type_text("x");
+    let good = h.app.tabs[0].path.clone().unwrap();
+    h.app.tabs[0].path = Some(h.dir.join("no_such_folder").join("k.txt"));
+    assert!(!h.app.save_tab(0, false, None));
+    assert!(h.message().starts_with("Save failed"), "{}", h.message());
+    assert!(h.app.tabs[0].dirty());
+    assert_eq!(fs::read(good).unwrap(), b"keep");
+}
+
+#[test]
+fn fil6_tab2_closing_asks_for_a_dirty_tab_and_keeps_one_empty_tab() {
+    let mut h = Harness::with_files(&[("c.txt", b"x")]);
+    h.type_text("y");
+    h.key(Key::W, cmd());
+    assert!(matches!(h.app.dialog, Some(Dialog::CloseTab(_))), "a dirty tab asks first");
+    assert!(h.screen().contains("Cancel"));
+    h.app.dialog = None;
+    h.app.close_tab(0);
+    assert_eq!(h.app.tabs.len(), 1);
+    assert_eq!(h.text(), "");
+    h.key(Key::W, cmd());
+    assert_eq!(h.app.tabs.len(), 1, "closing the last tab leaves one empty tab");
+}
+
+#[test]
+fn fil7_changes_on_disk_show_a_banner_reload_or_are_ignored() {
+    // ask (default): banner, text kept
+    let mut h = Harness::with_files(&[("w.txt", b"one")]);
+    fs::write(h.path("w.txt"), "one two").unwrap();
+    h.watch_now();
+    assert!(matches!(h.app.tabs[0].banner, Some(Banner::Changed(_))));
+    assert_eq!(h.text(), "one");
+    assert!(h.screen().contains("changed on disk"));
+    // auto: a clean tab reloads silently
+    let mut h = Harness::with_files(&[("w.txt", b"one")]);
+    h.app.settings.file_watch = "auto".to_owned();
+    fs::write(h.path("w.txt"), "one two").unwrap();
+    h.watch_now();
+    assert_eq!(h.text(), "one two");
+    // off: nothing happens
+    let mut h = Harness::with_files(&[("w.txt", b"one")]);
+    h.app.settings.file_watch = "off".to_owned();
+    fs::write(h.path("w.txt"), "one two").unwrap();
+    h.watch_now();
+    assert!(h.app.tabs[0].banner.is_none());
+    // unsaved edits are never replaced
+    let mut h = Harness::with_files(&[("w.txt", b"one")]);
+    h.app.settings.file_watch = "auto".to_owned();
+    h.type_text("my ");
+    fs::write(h.path("w.txt"), "one two").unwrap();
+    h.watch_now();
+    assert_eq!(h.text(), "my one");
+    assert!(matches!(h.app.tabs[0].banner, Some(Banner::DiskChanged(_))));
+    // deleted
+    let mut h = Harness::with_files(&[("w.txt", b"one")]);
+    fs::remove_file(h.path("w.txt")).unwrap();
+    h.watch_now();
+    assert!(h.screen().contains("no longer exists"));
+}
+
+#[test]
+fn fil8_follow_shows_appended_text_and_excludes_column_mode() {
+    let mut h = Harness::with_files(&[("f.log", b"first\n")]);
+    h.key(Key::F, cmd_shift());
+    assert!(h.app.tabs[0].follow);
+    fs::OpenOptions::new().append(true).open(h.path("f.log")).and_then(|mut f| std::io::Write::write_all(&mut f, b"second\n")).unwrap();
+    for _ in 0..200 {
+        h.frame(Vec::new());
+        if h.text().contains("second") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.text(), "first\nsecond\n");
+    assert_eq!(h.head(), h.app.tabs[0].view.editor.len(), "the view sticks to the end");
+    h.app.set_column_mode(0, true);
+    assert!(!h.app.tabs[0].follow && h.app.tabs[0].view.column_mode);
+}
+
+// ---- tabs, session, hot exit ----
+
+#[test]
+fn tab1_tab2_new_tabs_and_switching() {
+    let mut h = Harness::with_files(&[("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")]);
+    let order: Vec<String> = h.app.tabs.iter().map(Tab::name).collect();
+    assert_eq!(order, ["a.txt", "b.txt", "c.txt"]);
+    h.app.activate(0);
+    h.key(Key::N, cmd());
+    assert_eq!(h.app.active, 1, "a new tab sits right of the active one");
+    assert!(h.name().starts_with("Untitled"));
+    h.key(Key::Tab, cmd()); // most recently used: back to a.txt
+    assert_eq!(h.name(), "a.txt");
+    h.key(Key::Tab, cmd_shift()); // visual order: one to the left, wrapping
+    assert_eq!(h.name(), "c.txt");
+    let number = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::ALT };
+    h.key(Key::Num1, number);
+    assert_eq!(h.name(), "a.txt");
+    h.key(Key::Num9, number);
+    assert_eq!(h.name(), "c.txt", "9 is the last tab");
+    let screen = h.screen();
+    assert!(order.iter().all(|n| screen.contains(n.as_str())), "every tab is in the strip");
+}
+
+#[test]
+fn tab3_unsaved_tabs_are_backed_up_after_the_delay() {
+    let mut h = Harness::new();
+    h.app.settings.backup_delay_ms = 0;
+    h.type_text("do not lose me");
+    let dir = h.path("hot_exit");
+    let found = || fs::read_dir(&dir).is_ok_and(|d| d.flatten().any(|f| fs::read_to_string(f.path()).is_ok_and(|t| t == "do not lose me")));
+    for _ in 0..400 {
+        h.frame(Vec::new());
+        if found() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(found());
+}
+
+#[test]
+fn tab3_tab4_the_session_comes_back_with_unsaved_text_tabs_and_caret() {
+    let mut first = Harness::with_files(&[("s.txt", b"saved"), ("e.txt", b"edit me")]);
+    first.app.settings.ask_on_close = false;
+    first.app.activate(1);
+    first.type_text("please ");
+    first.key(Key::N, cmd());
+    first.type_text("a note");
+    first.app.activate(1);
+    let caret = first.head();
+    assert!(first.app.hot_exit_blocker().is_none(), "exit needs no prompt");
+    first.app.persist(true, true).unwrap();
+    first.owns_dir = false;
+    let dir = first.dir.clone();
+    drop(first);
+    let mut o = options(&dir);
+    o.settings.ask_on_close = false;
+    let mut h = Harness::start(dir, o);
+    let names: Vec<String> = h.app.tabs.iter().map(Tab::name).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert_eq!((h.app.active, h.text().as_str(), h.head()), (1, "please edit me", caret));
+    assert!(h.app.tabs[1].dirty() && !h.app.tabs[0].dirty());
+    h.app.activate(2);
+    assert_eq!(h.text(), "a note");
+    assert!(h.message().contains("Restored 2"), "{}", h.message());
+}
+
+#[test]
+fn tab4_a_crash_is_reported_and_a_changed_file_offers_a_choice() {
+    let mut first = Harness::with_files(&[("x.txt", b"base")]);
+    first.type_text("mine ");
+    first.app.persist(false, true).unwrap(); // no clean exit: as after a kill
+    fs::write(first.path("x.txt"), "somebody else wrote this").unwrap();
+    first.owns_dir = false;
+    let dir = first.dir.clone();
+    drop(first);
+    let o = options(&dir);
+    let mut h = Harness::start(dir, o);
+    assert!(h.message().contains("recovered after an unexpected close"), "{}", h.message());
+    assert_eq!(h.text(), "mine base");
+    assert!(matches!(h.app.tabs[0].banner, Some(Banner::DiskChanged(_))));
+    let screen = h.screen();
+    assert!(screen.contains("Keep my version") && screen.contains("Save mine as"), "{screen}");
+}
+
+#[test]
+fn tab4_tab3_restore_and_hot_exit_can_be_turned_off() {
+    let mut first = Harness::new();
+    first.type_text("gone");
+    first.app.persist(true, true).unwrap();
+    assert!(first.app.hot_exit_blocker().is_some(), "by default exit asks");
+    first.owns_dir = false;
+    let dir = first.dir.clone();
+    drop(first);
+    let mut o = options(&dir);
+    o.settings.restore_session = false;
+    let h = Harness::start(dir, o);
+    assert_eq!((h.app.tabs.len(), h.text().as_str()), (1, ""));
+}
+
+/// Send the window's close request; true when the window may close.
+fn request_window_close(h: &mut Harness) -> bool {
+    let mut input = egui::RawInput::default();
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    let app = &mut h.app;
+    let out = h.ctx.run(input, |c| app.update_inner(c));
+    !out.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose))
+}
+
+#[test]
+fn tab3_closing_the_window_asks_only_when_text_changed() {
+    let mut h = Harness::with_files(&[("q.txt", b"text")]);
+    h.type_text("x");
+    h.key(Key::Backspace, Modifiers::NONE);
+    assert!(request_window_close(&mut h), "changed back: nothing to ask");
+    h.type_text("x");
+    assert!(!request_window_close(&mut h));
+    assert!(matches!(h.app.dialog, Some(Dialog::Exit(_))));
+    let screen = h.screen();
+    assert!(screen.contains("Save changes before closing?") && screen.contains("q.txt"), "{screen}");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.dialog.is_none() && h.text() == "xtext", "cancel keeps everything");
+}
+
+#[test]
+fn tab3_dont_save_drops_the_changes_but_keeps_the_open_files() {
+    let mut first = Harness::with_files(&[("d.txt", b"on disk")]);
+    first.type_text("lost ");
+    first.key(Key::N, cmd());
+    first.type_text("scratch");
+    first.app.discard_unsaved();
+    assert_eq!(fs::read(first.path("d.txt")).unwrap(), b"on disk");
+    first.owns_dir = false;
+    let dir = first.dir.clone();
+    drop(first);
+    let o = options(&dir);
+    let h = Harness::start(dir, o);
+    assert_eq!((h.app.tabs.len(), h.text().as_str(), h.app.tabs[0].dirty()), (1, "on disk", false));
+}
+
+#[test]
+fn tab5_wait_closes_the_window_when_the_opened_tabs_are_closed() {
+    let dir = temp_dir();
+    let p = dir.join("msg.txt");
+    fs::write(&p, "commit message").unwrap();
+    let mut o = options(&dir);
+    o.targets.push(target(&p));
+    o.wait = true;
+    let mut h = Harness::start(dir, o);
+    let closes = |out: &egui::FullOutput| out.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close));
+    assert!(!closes(&h.frame(Vec::new())));
+    h.app.close_tab(0);
+    assert!(closes(&h.frame(Vec::new())));
+}
+
+#[test]
+fn tab6_settings_themes_and_session_live_in_the_data_folder() {
+    let mut h = Harness::new();
+    h.app.zoom = 150;
+    h.app.save_settings_if_changed();
+    assert!(fs::read_to_string(h.path("notepadpve.toml")).unwrap().contains("zoom = 150"));
+    assert!(h.path("themes").is_dir());
+    h.app.persist(false, true).unwrap();
+    assert!(h.path("hot_exit").is_dir());
+}
+
+// ---- editing, search, view through their keys ----
+
+#[test]
+fn edt9_edt11_bookmarks_and_go_to_line() {
+    let mut h = Harness::with_files(&[("g.txt", b"one\ntwo\nthree\nfour\n")]);
+    h.key(Key::G, cmd());
+    assert!(matches!(h.app.dialog, Some(Dialog::GotoLine { .. })));
+    h.frame(Vec::new());
+    h.type_text("3:2");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.head(), 9, "line 3, column 2");
+    h.key(Key::F2, cmd()); // bookmark line 3
+    h.app.tabs[0].view.editor.move_to(0, false);
+    h.key(Key::F2, Modifiers::NONE);
+    assert_eq!(h.head(), 8, "F2 jumps to the bookmark");
+    h.key(Key::F2, cmd_shift());
+    assert!(h.app.tabs[0].view.editor.bookmarks.is_empty());
+}
+
+#[test]
+fn edt6_comment_key_follows_the_language() {
+    let mut h = Harness::with_files(&[("m.rs", b"let a = 1;")]);
+    h.key(Key::Q, cmd());
+    assert_eq!(h.text(), "// let a = 1;");
+    h.key(Key::Slash, cmd());
+    assert_eq!(h.text(), "let a = 1;");
+}
+
+#[test]
+fn edt8_edt10_vew4_keys_open_dialogs_and_toggle_modes() {
+    let mut h = Harness::new();
+    h.key(Key::M, Modifiers::ALT);
+    assert!(matches!(h.app.dialog, Some(Dialog::ModifyLines { .. })));
+    h.app.dialog = None;
+    h.key(Key::J, Modifiers::ALT);
+    assert!(matches!(h.app.dialog, Some(Dialog::Align { .. })));
+    h.app.dialog = None;
+    h.key(Key::W, cmd_shift());
+    assert!(matches!(h.app.dialog, Some(Dialog::Wrap { .. })));
+    h.app.dialog = None;
+    h.key(Key::C, Modifiers::ALT);
+    assert!(h.app.tabs[0].view.column_mode);
+    assert!(h.screen().contains("COL"));
+    h.key(Key::C, Modifiers::ALT);
+    assert!(!h.app.tabs[0].view.column_mode);
+    assert!(!h.app.settings.word_wrap);
+    h.key(Key::Z, Modifiers::ALT);
+    assert!(h.app.settings.word_wrap);
+}
+
+#[test]
+fn src1_find_and_replace_panels_open_and_close() {
+    let mut h = Harness::with_files(&[("s.txt", b"abc abc")]);
+    assert!(!h.screen().contains("Replace All"));
+    h.key(Key::H, cmd());
+    assert!(h.screen().contains("Replace All"));
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.screen().contains("Replace All"));
+}
+
+#[test]
+fn vew5_zoom_keys_and_status_bar_value() {
+    let mut h = Harness::new();
+    h.key(Key::Plus, cmd());
+    assert!(h.app.zoom > 100);
+    h.key(Key::Num0, cmd());
+    assert_eq!(h.app.zoom, 100);
+    assert!(h.screen().contains("100%"));
+}
+
+#[test]
+fn vew6_vew7_theme_setting_and_window_title() {
+    let mut h = Harness::with_files(&[("t.txt", b"x")]);
+    h.app.settings.theme = "dark".to_owned();
+    h.frame(Vec::new());
+    assert!(h.ctx.style().visuals.dark_mode);
+    h.app.settings.theme = "light".to_owned();
+    h.frame(Vec::new());
+    assert!(!h.ctx.style().visuals.dark_mode);
+    let full = h.path("t.txt").display().to_string();
+    h.app.settings.title_format = "name".to_owned();
+    assert_eq!(h.app.window_title(), "t.txt - notepadpve");
+    h.app.settings.title_format = "full_path".to_owned();
+    assert!(h.app.window_title().contains("t.txt") && h.app.window_title().len() >= full.len());
+    h.type_text("y");
+    assert!(h.app.window_title().starts_with('*'));
+}
+
+#[test]
+fn vew8_app1_narrow_windows_collapse_the_menu() {
+    let mut h = Harness::new();
+    let wide = h.screen();
+    for menu in ["File", "Edit", "Lines", "Bookmarks", "Manipulation", "Formatting", "Sort", "Column", "Markdown", "Language", "Encoding", "View", "Help"] {
+        assert!(wide.lines().any(|l| l == menu), "menu {menu} is missing");
+    }
+    h.size = egui::vec2(500.0, 500.0);
+    let narrow = h.screen();
+    assert!(narrow.lines().any(|l| l == "\u{2630}") && !narrow.lines().any(|l| l == "Manipulation"), "{narrow}");
+    assert!(narrow.contains("100%"), "zoom stays visible");
+}
+
+#[test]
+fn app6_status_bar_shows_position_encoding_ending_language_and_mode() {
+    let mut h = Harness::with_files(&[("p.rs", b"fn main() {}\n")]);
+    let s = h.screen();
+    for part in ["Ln 1, Col 1", "UTF-8", "LF", "Rust", "INS"] {
+        assert!(s.contains(part), "{part} is missing:\n{s}");
+    }
+    assert!(!s.contains("(Ascii)"), "plain UTF-8 stands alone");
+    h.key(Key::Insert, Modifiers::NONE);
+    assert!(h.screen().contains("OVR"));
+    h.key(Key::A, cmd());
+    assert!(h.screen().contains("Sel 13 ch"));
+}
+
+#[test]
+fn edt_keys_with_extra_modifiers_do_their_own_command() {
+    // Regression: a shorter shortcut must not swallow the one with more modifiers.
+    let mut h = Harness::with_files(&[("k.txt", b"aa\naa\naa\n")]);
+    h.key(Key::F2, cmd()); // bookmarks on lines 1 and 3
+    h.app.tabs[0].view.editor.move_to(6, false);
+    h.key(Key::F2, cmd());
+    h.app.tabs[0].view.editor.move_to(3, false);
+    h.key(Key::F2, Modifiers::SHIFT);
+    assert_eq!(h.head(), 0, "Shift+F2 goes back");
+    h.key(Key::F2, cmd_shift());
+    assert!(h.app.tabs[0].view.editor.bookmarks.is_empty(), "Ctrl+Shift+F2 clears all");
+    h.app.tabs[0].view.editor.move_to(0, false);
+    h.key(Key::F9, cmd_shift());
+    assert!(h.text().starts_with(&h.path("k.txt").display().to_string()), "Ctrl+Shift+F9 inserts the full path");
+    h.app.tabs[0].view.editor.undo();
+    h.key(Key::F5, cmd_shift());
+    assert_eq!(h.text().find('\n'), Some(12), "Ctrl+Shift+F5 inserts the date only: {}", h.text());
+    h.app.tabs[0].view.editor.undo();
+    h.key(Key::W, cmd_shift());
+    assert!(matches!(h.app.dialog, Some(Dialog::Wrap { .. })), "Ctrl+Shift+W wraps, it does not close");
+    assert_eq!(h.name(), "k.txt");
+    h.app.dialog = None;
+    h.key(Key::F, cmd() | Modifiers::ALT);
+    assert!(!h.screen().contains("Match case"), "Ctrl+Alt+F folds, it does not open Find");
+}
+
+#[test]
+fn src3_find_next_and_previous_keys() {
+    let mut h = Harness::with_files(&[("s.txt", b"ab ab ab")]);
+    h.key(Key::F, cmd());
+    h.type_text("ab");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.tabs[0].view.editor.move_to(0, false);
+    h.key(Key::F3, Modifiers::NONE);
+    h.key(Key::F3, Modifiers::NONE);
+    let second = h.app.tabs[0].view.editor.sel.range();
+    h.key(Key::F3, Modifiers::SHIFT);
+    assert!(h.app.tabs[0].view.editor.sel.range().0 < second.0, "Shift+F3 goes back: {second:?}");
+}
+
+// ---- Markdown ----
+
+#[test]
+fn md_bar_and_shortcuts_only_in_markdown_documents() {
+    let mut h = Harness::with_files(&[("d.md", b"word"), ("d.txt", b"word")]);
+    h.app.activate(0);
+    h.frame(Vec::new());
+    let s = h.screen();
+    assert!(s.lines().any(|l| l == "H1") && s.lines().any(|l| l == "Link"), "formatting bar:\n{s}");
+    h.key(Key::A, cmd());
+    h.key(Key::B, cmd());
+    assert_eq!(h.text(), "**word**", "MD-1");
+    h.key(Key::B, cmd());
+    assert_eq!(h.text(), "word", "a second press removes the format");
+    h.key(Key::Num2, cmd());
+    assert_eq!(h.text(), "## word", "MD-2");
+    h.key(Key::Minus, cmd());
+    assert_eq!(h.text(), "### word", "MD-2: decrease level");
+    h.key(Key::Num3, cmd());
+    h.key(Key::Q, cmd_shift());
+    assert_eq!(h.text(), "> word", "MD-3");
+    h.key(Key::Q, cmd_shift());
+    h.key(Key::Num8, cmd_shift());
+    assert_eq!(h.text(), "- word", "MD-4");
+    h.key(Key::T, cmd_shift());
+    assert_eq!(h.text(), "- [ ] word");
+    h.key(Key::Enter, cmd());
+    assert_eq!(h.text(), "- [x] word", "MD-4: toggle task");
+    h.app.activate(1);
+    h.frame(Vec::new());
+    assert!(!h.screen().lines().any(|l| l == "H1"), "no bar for plain text");
+    h.key(Key::A, cmd());
+    h.key(Key::B, cmd());
+    h.key(Key::Num2, cmd());
+    assert_eq!(h.text(), "word");
+}
+
+#[test]
+fn md6_image_command_asks_for_a_file_and_links_it() {
+    let mut h = Harness::with_files(&[("p.md", b"see "), ("p.txt", b"")]);
+    h.app.activate(0);
+    h.frame(Vec::new()); // the language is detected when the tab is first drawn
+    h.app.tabs[0].view.editor.move_to(4, false);
+    let picked = h.path("img").join("My Shot.png");
+    let folder = h.dir.clone();
+    h.app.pick_image = Box::new(move |dir| {
+        assert_eq!(dir, Some(folder.as_path()), "the dialog starts next to the document");
+        Some(picked.clone())
+    });
+    h.key(Key::I, cmd_shift());
+    assert_eq!(h.text(), "see ![My Shot](img/My%20Shot.png)");
+    h.app.pick_image = Box::new(|_| None);
+    h.key(Key::I, cmd_shift());
+    assert_eq!(h.text(), "see ![My Shot](img/My%20Shot.png)", "cancel changes nothing");
+    h.app.pick_image = Box::new(|_| panic!("no picker outside Markdown documents"));
+    h.app.activate(1);
+    h.frame(Vec::new());
+    h.key(Key::I, cmd_shift());
+    assert_eq!(h.text(), "");
+}
+
+#[test]
+fn md5_table_keys() {
+    let mut h = Harness::with_files(&[("t.md", b"")]);
+    h.key(Key::T, cmd() | Modifiers::ALT);
+    assert!(h.text().contains("| Column 1 | Column 2 | Column 3 |"), "{}", h.text());
+    let rows = |h: &Harness| h.text().lines().filter(|l| l.starts_with('|')).count();
+    let before = rows(&h);
+    h.key(Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(rows(&h), before + 1, "row below");
+    h.key(Key::Backspace, Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(rows(&h), before, "delete row");
+    h.key(Key::ArrowRight, Modifiers::ALT);
+    assert_eq!(h.text().lines().next().unwrap().matches('|').count(), 5, "column right");
+    h.key(Key::F, Modifiers::ALT | Modifiers::SHIFT);
+    let widths: Vec<usize> = h.text().lines().filter(|l| l.starts_with('|')).map(|l| l.chars().count()).collect();
+    assert!(widths.windows(2).all(|w| w[0] == w[1]), "aligned: {widths:?}");
+}
+
+#[test]
+fn md7_problems_are_counted_and_stepped_through() {
+    let mut h = Harness::with_files(&[("l.md", b"# a\n\n### c\n")]);
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(10));
+        h.frame(Vec::new());
+        if h.app.tabs[0].lint.is_some() {
+            break;
+        }
+    }
+    assert!(h.screen().contains("1 problem"), "{}", h.screen());
+    h.key(Key::F8, Modifiers::NONE);
+    assert_eq!(h.app.tabs[0].view.editor.line_of(h.head()), 2);
+    h.key(Key::Period, cmd());
+    assert_eq!(h.text(), "# a\n\n## c\n", "quick fix");
+}
+
+// ---- Markdown preview ----
+
+/// Where a painted piece of text with exactly this content sits (its middle).
+fn text_at(h: &mut Harness, text: &str) -> Option<egui::Pos2> {
+    fn walk(s: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, text)),
+            _ => None,
+        }
+    }
+    h.frame(Vec::new());
+    h.frame(Vec::new()).shapes.iter().find_map(|c| walk(&c.shape, text))
+}
+
+fn click(h: &mut Harness, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![egui::Event::PointerMoved(pos)]);
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+}
+
+#[test]
+fn md8_split_and_preview_show_the_rendered_document() {
+    let mut h = Harness::with_files(&[("v.md", b"# Title\n\nsome **strong** words\n\n- [x] done\n")]);
+    let s = h.screen();
+    assert!(s.contains("# Title") && s.lines().any(|l| l == "Preview"), "source with the switch:\n{s}");
+    h.key(Key::M, cmd_shift());
+    let s = h.screen();
+    assert!(s.contains("# Title") && s.lines().any(|l| l == "Title") && s.contains("some strong words"), "split:\n{s}");
+    h.key(Key::U, cmd_shift());
+    let s = h.screen();
+    assert!(!s.contains("# Title") && s.lines().any(|l| l == "Title") && s.lines().any(|l| l == "done"), "preview:\n{s}");
+    // Nothing is edited behind the preview.
+    h.key(Key::B, cmd());
+    h.type_text("zzz");
+    assert_eq!(h.text(), "# Title\n\nsome **strong** words\n\n- [x] done\n");
+    assert!(h.message().contains("Switch to the source"), "{}", h.message());
+    h.key(Key::U, cmd_shift());
+    assert!(h.screen().contains("# Title"));
+    assert_eq!(h.app.settings.markdown_view, "source");
+}
+
+#[test]
+fn md8_preview_follows_edits_and_narrow_windows_drop_the_source() {
+    let mut h = Harness::with_files(&[("n.md", b"old\n")]);
+    h.screen();
+    h.key(Key::M, cmd_shift());
+    h.type_text("brand ");
+    h.screen(); // the change is seen
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(h.screen().lines().any(|l| l == "brand old"), "preview is updated");
+    h.size = egui::vec2(500.0, 600.0);
+    let s = h.screen();
+    assert_eq!(s.matches("brand old").count(), 1, "only the preview:\n{s}");
+}
+
+#[test]
+fn md8_other_documents_have_no_preview() {
+    let mut h = Harness::with_files(&[("p.txt", b"# not markdown")]);
+    h.app.settings.markdown_view = "preview".to_owned();
+    let s = h.screen();
+    assert!(s.contains("# not markdown") && !s.lines().any(|l| l == "Preview"), "{s}");
+}
+
+#[test]
+fn md8_images_are_local_only() {
+    let mut h = Harness::with_files(&[("i.md", b"![ok](pic%20a.png)\n\n![gone](none.png)\n\n![net](https://x.y/a.png)\n")]);
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 0, 0, 255])).save(h.path("pic a.png")).unwrap();
+    h.screen();
+    h.key(Key::U, cmd_shift());
+    let s = h.screen();
+    assert!(!s.contains("Image: ok"), "the local image is drawn:\n{s}");
+    assert!(s.contains("Image: gone\nfile not found"), "{s}");
+    assert!(s.contains("Image: net\nweb images are not loaded"), "{s}");
+}
+
+#[test]
+fn md8_links_open_files_and_double_click_moves_the_caret() {
+    let mut h = Harness::with_files(&[("a.md", b"first\n\n[other](b.txt)\n\nlast words\n")]);
+    fs::write(h.path("b.txt"), "linked").unwrap();
+    h.screen();
+    h.key(Key::M, cmd_shift());
+    let at = text_at(&mut h, "last words").expect("painted");
+    click(&mut h, at);
+    click(&mut h, at);
+    assert_eq!(h.app.tabs[0].view.editor.line_of(h.head()), 4, "caret went to the source line");
+    let link = text_at(&mut h, "other").expect("painted");
+    click(&mut h, link);
+    h.settle();
+    assert_eq!((h.app.tabs.len(), h.text().as_str()), (2, "linked"));
+    let ctx = h.ctx.clone();
+    h.app.activate(0);
+    h.app.open_preview_link(&ctx, 0, "missing.txt");
+    assert!(h.message().contains("Link target not found"), "{}", h.message());
+}
+
+#[test]
+fn md8_source_and_preview_scroll_together() {
+    let text: String = (1..=200).map(|n| format!("## Section {n}\n\ntext of {n}\n\n")).collect();
+    let mut h = Harness::with_files(&[("s.md", text.as_bytes())]);
+    h.screen();
+    h.key(Key::M, cmd_shift());
+    assert!(h.screen().lines().any(|l| l == "Section 1"));
+    h.app.tabs[0].view.scroll_line = Some(600); // section 151
+    for _ in 0..120 {
+        h.frame(Vec::new()); // both sides scroll smoothly
+    }
+    let s = h.screen();
+    assert!(s.lines().any(|l| l == "Section 151"), "the preview followed:\n{s}");
+    assert!(!s.lines().any(|l| l == "Section 1"), "only the visible part is drawn");
+}
+
+#[test]
+fn nfr1_an_idle_window_is_not_redrawn_all_the_time() {
+    for view in ["source", "split"] {
+        let mut h = Harness::with_files(&[("a.md", b"# hello\n\n```rust\nfn a() {}\n```\n")]);
+        h.app.settings.markdown_view = view.to_owned();
+        let mut delay = Duration::ZERO;
+        for n in 0..60 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, h.size)), time: Some(f64::from(n) * 0.1), ..Default::default() };
+            let app = &mut h.app;
+            delay = h.ctx.run(input, |c| app.update_inner(c)).viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(delay > Duration::from_millis(100), "{view}: next frame in {delay:?}, {:?}", h.ctx.repaint_causes());
+    }
+}
+
+/// The middle of a tab's close cross: right of its name, at the same height.
+fn close_cross(h: &mut Harness, label: &str) -> egui::Pos2 {
+    let name = text_at(h, label).expect("tab name");
+    let font = egui::TextStyle::Button.resolve(&h.ctx.style()); // not inside `fonts`: it locks
+    let width = h.ctx.fonts(|f| f.layout_no_wrap(label.to_owned(), font, egui::Color32::WHITE).size().x);
+    egui::pos2(name.x + width / 2.0 + 8.0 + 10.0, name.y)
+}
+
+#[test]
+fn tab_close_cross_closes_and_asks_about_changes() {
+    let mut h = Harness::with_files(&[("a.txt", b"one"), ("b.txt", b"two"), ("c.txt", b"three")]);
+    h.screen();
+    // A clean tab that is not active goes at once; the others stay.
+    let at = close_cross(&mut h, "b.txt");
+    click(&mut h, at);
+    assert_eq!(h.app.tabs.iter().map(Tab::name).collect::<Vec<_>>(), ["a.txt", "c.txt"]);
+    // Clicking the name only switches.
+    let name = text_at(&mut h, "a.txt").expect("tab name");
+    click(&mut h, name);
+    assert_eq!((h.app.active, h.app.tabs.len()), (0, 2));
+    // A changed tab asks first.
+    h.type_text("x");
+    let at = close_cross(&mut h, "a.txt \u{25CF}");
+    click(&mut h, at);
+    assert!(matches!(h.app.dialog, Some(Dialog::CloseTab(_))) && h.app.tabs.len() == 2, "asked, not closed");
+}
+
+// ---- application shell ----
+
+#[test]
+fn app3_app4_palette_and_shortcut_overview_hold_every_command() {
+    let mut h = Harness::new();
+    let entries = palette::commands(&h.app);
+    for c in markdown::COMMANDS {
+        assert!(entries.iter().any(|e| e.name == format!("Markdown: {}", c.label)), "{} is not in the palette", c.label);
+    }
+    // A key may mean something else in Markdown documents, but never two things in the same place.
+    for (key, users) in palette::clashes(&entries) {
+        let general = users.iter().filter(|n| !n.starts_with("Markdown: ")).count();
+        assert!(general <= 1 && users.len() - general <= 1, "{key}: {users:?}");
+    }
+    h.key(Key::P, cmd_shift());
+    assert!(h.app.palette.is_some());
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.palette.is_none());
+    h.key(Key::F1, Modifiers::NONE);
+    assert!(h.screen().contains("Keyboard Shortcuts"));
+}
+
+#[test]
+fn app5_settings_window_opens_with_its_sections() {
+    let mut h = Harness::new();
+    h.key(Key::Comma, cmd());
+    let s = h.screen();
+    assert!(["Files", "View", "Advanced"].iter().all(|x| s.contains(x)), "{s}");
+}
+
+#[test]
+fn app7_upd_about_shows_the_product_facts() {
+    let mut h = Harness::new();
+    h.app.open_about();
+    let s = h.screen();
+    for part in [about::NAME, about::DESCRIPTION, about::AUTHOR, about::COMPANY, about::SUPPORT, about::VERSION, "Check new Version"] {
+        assert!(s.contains(part), "{part} is missing:\n{s}");
+    }
+    let build = include_str!("../../../../BUILD").trim();
+    assert_eq!(about::VERSION, format!("0.9.{build}"), "version is 0.9.<build>");
+}

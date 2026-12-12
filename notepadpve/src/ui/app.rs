@@ -1,0 +1,3129 @@
+//! Application shell: tabs, menus, file dialogs, background loading, follow mode and
+//! hot exit. Editing itself lives in `core::editor` and `ui::editor_view`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use eframe::egui::{self, Key, Modifiers};
+use encoding_rs::Encoding;
+
+mod about;
+mod markdown;
+mod palette;
+#[cfg(test)]
+mod tests;
+
+use super::editor_view::EditorView;
+use super::find_panel::FindPanel;
+use crate::core::textops::AlignMode;
+use super::zoom;
+use crate::core::document::{Document, SavePolicy};
+use crate::core::editor::Editor;
+use crate::core::encoding::{Bom, EncodingOrigin};
+use crate::core::eol::Eol;
+use crate::core::fileio;
+use crate::core::follow::{Follower, Poll};
+use crate::core::session::{self, SessionFile, Store, TabState};
+use crate::core::settings::Settings;
+use crate::core::theme::Theme;
+use crate::ui::editor_view::{ViewColors, ViewOptions};
+use crate::paths::AppPaths;
+
+/// Default encoding for undecidable files, set from the settings at start.
+static DEFAULT_ENCODING: std::sync::OnceLock<&'static Encoding> = std::sync::OnceLock::new();
+/// Documents above this size are not hot-exited; exit asks instead.
+const BACKUP_SIZE_CAP_CHARS: usize = 128 << 20;
+
+pub struct Options {
+    pub paths: AppPaths,
+    pub settings: Settings,
+    pub targets: Vec<crate::cli::Target>,
+    /// Text read from standard input (`-`), opened in a new tab.
+    pub stdin_text: Option<String>,
+    /// `--wait`: close the window when every tab opened from the command line is closed.
+    pub wait: bool,
+    /// Listen for files handed over by later starts.
+    pub single_instance: bool,
+    /// Restore the previous session (hot exit). `--no-restore` / `--new-session` turn it off.
+    pub restore: bool,
+}
+
+/// State of the open Settings window.
+#[derive(Default)]
+struct SettingsUi {
+    section: usize,
+    filter: String,
+}
+
+/// Encodings offered in the menus: (label, encoding_rs label, BOM written on save).
+const ENCODINGS: &[(&str, &str, Bom)] = &[
+    ("UTF-8", "utf-8", Bom::None),
+    ("UTF-8 with BOM", "utf-8", Bom::Utf8),
+    ("UTF-16 LE (BOM)", "utf-16le", Bom::Utf16Le),
+    ("UTF-16 BE (BOM)", "utf-16be", Bom::Utf16Be),
+    ("Windows-1252 (Western)", "windows-1252", Bom::None),
+    ("ISO-8859-2 (Central European)", "iso-8859-2", Bom::None),
+    ("ISO-8859-15 (Latin-9)", "iso-8859-15", Bom::None),
+    ("Windows-1250 (Central European)", "windows-1250", Bom::None),
+    ("Shift_JIS", "shift_jis", Bom::None),
+    ("GBK", "gbk", Bom::None),
+    ("Big5", "big5", Bom::None),
+    ("EUC-KR", "euc-kr", Bom::None),
+    ("KOI8-R", "koi8-r", Bom::None),
+];
+
+struct Loaded {
+    doc: Document,
+    len: u64,
+    mtime: Option<SystemTime>,
+}
+
+struct Loading {
+    rx: mpsc::Receiver<io::Result<Loaded>>,
+    progress: Arc<AtomicU64>,
+    total: u64,
+}
+
+struct Tab {
+    id: u64,
+    path: Option<PathBuf>,
+    untitled: u32,
+    view: EditorView,
+    preview: crate::ui::preview::Preview,
+    /// Source line and preview line last brought together.
+    synced_line: usize,
+    preview_top: usize,
+    loading: Option<Loading>,
+    /// Line and column to go to once the file has loaded (command line).
+    goto: Option<(usize, usize)>,
+    /// File length and mtime when loaded or last saved (follow mode and hot-exit baseline).
+    loaded_len: u64,
+    base_mtime: Option<SystemTime>,
+    /// The "file is gone" notice was shown already (no repeat every second).
+    missing_shown: bool,
+    follow: bool,
+    /// Markdown lint result for the text revision it was computed from.
+    lint: Option<markdown::LintState>,
+    follower: Option<Follower>,
+    banner: Option<Banner>,
+    mru: u64,
+    // Autosave bookkeeping.
+    seen_rev: u64,
+    backed_rev: u64,
+    last_change: Instant,
+    first_unbacked: Option<Instant>,
+    backing: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+enum Banner {
+    /// The file changed or vanished on disk since the unsaved edits were made.
+    DiskChanged(String),
+    /// The file changed on disk and the buffer has no unsaved edits: Reload or Ignore.
+    Changed(String),
+}
+
+#[derive(Clone, Copy)]
+enum Insert {
+    DateTime,
+    Date,
+    FileName,
+    FullPath,
+    Encoding,
+}
+
+enum Dialog {
+    CloseTab(u64),
+    Exit(String),
+    /// "line" or "line:column" typed so far, an error text, and whether the field still needs focus.
+    GotoLine { text: String, error: Option<String>, fresh: bool },
+    /// Prefix and append text for Modify Lines.
+    ModifyLines { prefix: String, append: String, fresh: bool },
+    Align { mode: AlignMode },
+    /// "Enclose with" (before, after) and "Insert tag" (tag text).
+    EncloseWith { before: String, after: String, fresh: bool },
+    InsertTag { text: String, fresh: bool },
+    Wrap { text: String, error: Option<String>, fresh: bool },
+}
+
+/// Asks for an image file, starting in the given folder; `None` when cancelled.
+type ImagePicker = Box<dyn FnMut(Option<&Path>) -> Option<PathBuf>>;
+
+pub struct App {
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u64,
+    next_untitled: u32,
+    stamp: u64,
+    store: Option<Store>,
+    dialog: Option<Dialog>,
+    message: Option<String>,
+    force_exit: bool,
+    last_session_write: Instant,
+    session_dirty: bool,
+    /// Text zoom of the window in percent (applies to all tabs).
+    zoom: u32,
+    /// Width the menus need side by side (measured); narrower windows use the hamburger menu.
+    menu_need: f32,
+    paths: AppPaths,
+    settings: Settings,
+    /// The settings as last written to disk (change detection).
+    saved_settings: Settings,
+    last_settings_check: Instant,
+    last_watch: Instant,
+    /// User themes from the `themes` folder and the warnings found while loading them.
+    user_themes: Vec<Theme>,
+    theme_warnings: Vec<String>,
+    /// Theme currently applied to egui: (name, dark) so a change of the system theme is noticed.
+    applied_theme: Option<(String, bool)>,
+    view_colors: ViewColors,
+    editor_bg: egui::Color32,
+    /// The Settings window: selected section, search text.
+    settings_ui: Option<SettingsUi>,
+    /// Window size and maximized state seen this frame (saved with the settings).
+    window_state: (f32, f32, bool),
+    /// The window title last sent; sending it asks for another frame.
+    shown_title: String,
+    /// Panics caught in the update loop (time of each), to stop a crash loop.
+    panics: Vec<Instant>,
+    /// `NOTEPADPVE_CRASH_TEST=1` forces a panic in frame 30 to verify logging and recovery.
+    crash_test: bool,
+    frames: u64,
+    find: FindPanel,
+    line_numbers: bool,
+    /// Recent copies made inside this app (newest first).
+    clip_history: Vec<String>,
+    /// Image picker (folder to start in, chosen file); tests put their own in.
+    pick_image: ImagePicker,
+    /// The command palette while it is open.
+    palette: Option<palette::Palette>,
+    /// Tabs opened by `--wait`; the window closes once all of them are gone.
+    wait_ids: Vec<u64>,
+    /// Hand-over server (single instance) and `--wait` clients of other command lines.
+    instance: Option<crate::instance::Server>,
+    waiters: Vec<(Vec<u64>, std::sync::mpsc::Sender<()>)>,
+    /// The keyboard shortcut overview: filter text and the entries, while open.
+    shortcuts: Option<palette::Shortcuts>,
+    about: Option<about::About>,
+    /// The Markdown problems list under the editor is shown.
+    problems_open: bool,
+}
+
+fn to_ms(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+fn spawn_load(ctx: &egui::Context, path: PathBuf, forced: Option<&'static Encoding>) -> Loading {
+    let total = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let progress = Arc::new(AtomicU64::new(0));
+    let (tx, rx) = mpsc::channel();
+    let (p2, ctx2) = (progress.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let r = fileio::read_file(&path, &p2).map(|(bytes, mtime)| {
+            let doc = match forced {
+                Some(e) => Document::from_bytes_as(&bytes, e),
+                None => Document::from_bytes_with_default(&bytes, DEFAULT_ENCODING.get().copied().unwrap_or(encoding_rs::UTF_8)),
+            };
+            Loaded { doc, len: bytes.len() as u64, mtime }
+        });
+        let _ = tx.send(r);
+        ctx2.request_repaint();
+    });
+    Loading { rx, progress, total }
+}
+
+impl Tab {
+    fn new(id: u64, untitled: u32, editor: Editor) -> Tab {
+        Tab {
+            id,
+            path: None,
+            untitled,
+            view: EditorView::new(editor),
+            preview: Default::default(),
+            synced_line: 0,
+            preview_top: 0,
+            loading: None,
+            goto: None,
+            loaded_len: 0,
+            base_mtime: None,
+            missing_shown: false,
+            follow: false,
+            lint: None,
+            follower: None,
+            banner: None,
+            mru: 0,
+            seen_rev: 0,
+            backed_rev: 0,
+            last_change: Instant::now(),
+            first_unbacked: None,
+            backing: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.view.editor.is_dirty()
+    }
+
+    fn needs_backup(&self) -> bool {
+        self.loading.is_none() && (self.dirty() || (self.path.is_none() && !self.view.editor.is_empty()))
+    }
+
+    fn is_empty_clean_untitled(&self) -> bool {
+        self.path.is_none() && self.loading.is_none() && !self.dirty() && self.view.editor.is_empty()
+    }
+
+    fn name(&self) -> String {
+        self.path.as_deref().map_or_else(|| format!("Untitled {}", self.untitled), file_name)
+    }
+
+    fn state(&self) -> TabState {
+        let e = &self.view.editor;
+        let m = &e.doc.meta;
+        TabState {
+            doc_id: self.id,
+            path: self.path.as_ref().map(|p| p.display().to_string()),
+            untitled: self.path.is_none().then_some(self.untitled),
+            dirty: self.needs_backup(),
+            encoding: m.encoding.name().to_owned(),
+            bom: session::bom_name(m.bom).to_owned(),
+            eol: session::eol_name(m.eol).to_owned(),
+            mixed_eol: m.mixed_eol,
+            anchor: e.sel.anchor,
+            head: e.sel.head,
+            base_len: self.path.is_some().then_some(self.loaded_len),
+            base_mtime_ms: self.base_mtime.map(to_ms),
+        }
+    }
+
+    fn finish_load(&mut self, l: Loaded) {
+        self.view.editor = Editor::new(l.doc);
+        self.loaded_len = l.len;
+        self.base_mtime = l.mtime;
+        self.follower = None;
+        self.banner = None;
+        self.seen_rev = 0;
+        self.backed_rev = 0;
+        self.view.want_focus = true;
+        if let Some((line, col)) = self.goto.take() {
+            self.view.editor.goto_line(line, col);
+            self.view.follow_caret = true;
+        }
+    }
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, opts: Options) -> App {
+        let seed = to_ms(SystemTime::now()) as u64;
+        let mut app = App {
+            tabs: Vec::new(),
+            active: 0,
+            next_id: seed,
+            next_untitled: 1,
+            stamp: 0,
+            store: Some(Store::new(opts.paths.hot_exit_dir())),
+            dialog: None,
+            message: None,
+            menu_need: 0.0,
+            force_exit: false,
+            last_session_write: Instant::now(),
+            session_dirty: true,
+            zoom: opts.settings.zoom,
+            paths: opts.paths.clone(),
+            settings: opts.settings.clone(),
+            saved_settings: opts.settings.clone(),
+            last_settings_check: Instant::now(),
+            last_watch: Instant::now(),
+            user_themes: Vec::new(),
+            theme_warnings: Vec::new(),
+            applied_theme: None,
+            view_colors: ViewColors::default(),
+            editor_bg: egui::Color32::WHITE,
+            settings_ui: None,
+            shown_title: String::new(),
+            window_state: (opts.settings.window_w, opts.settings.window_h, opts.settings.window_maximized),
+            panics: Vec::new(),
+            crash_test: std::env::var_os("NOTEPADPVE_CRASH_TEST").is_some(),
+            frames: 0,
+            find: FindPanel::default(),
+            line_numbers: opts.settings.line_numbers,
+            clip_history: Vec::new(),
+            pick_image: Box::new(markdown::image_dialog),
+            palette: None,
+            wait_ids: Vec::new(),
+            instance: None,
+            waiters: Vec::new(),
+            shortcuts: None,
+            about: None,
+            problems_open: false,
+        };
+        let _ = DEFAULT_ENCODING.set(opts.settings.encoding());
+        app.reload_themes();
+        crate::applog::info(&format!("session start: dir={} portable={} ask_on_close={}", opts.paths.dir.display(), opts.paths.portable, opts.settings.ask_on_close));
+        if opts.restore && opts.settings.restore_session {
+            app.restore_session(ctx);
+        }
+        let mut ids = app.open_targets(ctx, opts.targets);
+        if let Some(text) = opts.stdin_text {
+            ids.extend(app.open_stdin(text));
+        }
+        if opts.wait {
+            app.wait_ids.extend(ids);
+        }
+        if opts.single_instance && opts.settings.single_instance {
+            let c = ctx.clone();
+            match crate::instance::Server::start(&opts.paths.dir, move || c.request_repaint()) {
+                Ok(s) => app.instance = Some(s),
+                Err(e) => crate::applog::warn(&format!("single-instance listener failed: {e}")),
+            }
+        }
+        if app.tabs.is_empty() {
+            app.new_untitled();
+        }
+        app.active = app.active.min(app.tabs.len() - 1);
+        app.activate(app.active);
+        app
+    }
+
+    /// Show a message in the status bar and keep it in the log file.
+    fn say(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        crate::applog::info(&msg);
+        self.message = Some(msg);
+    }
+
+    /// Write the settings file when a value changed (checked about once a second).
+    fn save_settings_if_changed(&mut self) {
+        self.settings.zoom = self.zoom;
+        self.settings.line_numbers = self.line_numbers;
+        let (w, h, max) = self.window_state;
+        self.settings.window_maximized = max;
+        if !max && w >= 320.0 && h >= 200.0 {
+            self.settings.window_w = w.round();
+            self.settings.window_h = h.round();
+        }
+        if self.settings != self.saved_settings {
+            if let Err(e) = self.settings.save(&self.paths.config_file()) {
+                crate::applog::warn(&format!("could not save settings: {e}"));
+            }
+            self.saved_settings = self.settings.clone(); // on failure too: do not retry every second
+        }
+    }
+
+    /// (Re)load the user themes; creates the `themes` folder with an example on first use.
+    fn reload_themes(&mut self) {
+        let dir = self.paths.dir.join("themes");
+        crate::core::theme::ensure_example(&dir);
+        let (themes, warns) = crate::core::theme::load_user_themes(&dir);
+        for w in &warns {
+            crate::applog::warn(&format!("theme: {w}"));
+        }
+        self.user_themes = themes;
+        self.theme_warnings = warns;
+        self.applied_theme = None;
+    }
+
+    /// The theme the settings ask for (the system theme decides for "system").
+    fn resolve_theme(&self, ctx: &egui::Context) -> Theme {
+        match self.settings.theme.as_str() {
+            "light" => Theme::light(),
+            "dark" => Theme::dark(),
+            "system" => Theme::builtin(ctx.system_theme() != Some(egui::Theme::Light)),
+            name => self.user_themes.iter().find(|t| t.name == name).cloned().unwrap_or_else(|| Theme::builtin(ctx.system_theme() != Some(egui::Theme::Light))),
+        }
+    }
+
+    /// Apply the active theme to egui and the editor views; cheap when nothing changed.
+    fn update_theme(&mut self, ctx: &egui::Context) {
+        let theme = self.resolve_theme(ctx);
+        let key = (theme.name.clone(), theme.dark);
+        if self.applied_theme.as_ref() != Some(&key) {
+            let pref = match self.settings.theme.as_str() {
+                "system" => egui::ThemePreference::System,
+                _ if theme.dark => egui::ThemePreference::Dark,
+                _ => egui::ThemePreference::Light,
+            };
+            ctx.set_theme(pref);
+            ctx.style_mut_of(if theme.dark { egui::Theme::Dark } else { egui::Theme::Light }, |style| {
+                let c = |r: crate::core::theme::Rgb| egui::Color32::from_rgb(r.0, r.1, r.2);
+                let v = &mut style.visuals;
+                v.panel_fill = c(theme.panel);
+                v.window_fill = c(theme.panel);
+                v.extreme_bg_color = c(theme.background);
+                v.faint_bg_color = c(theme.tab_strip);
+                v.override_text_color = Some(c(theme.text));
+                v.selection.bg_fill = c(theme.selection);
+                v.selection.stroke.color = c(theme.text);
+                v.hyperlink_color = c(theme.accent);
+            });
+            self.view_colors = ViewColors::from_theme(&theme);
+            self.editor_bg = egui::Color32::from_rgb(theme.background.0, theme.background.1, theme.background.2);
+            self.applied_theme = Some(key);
+        }
+    }
+
+    /// Window title for the active tab, following the title-format setting.
+    fn window_title(&self) -> String {
+        let Some(t) = self.tabs.get(self.active) else { return "notepadpve".into() };
+        let dirty = if t.dirty() { "*" } else { "" };
+        let name = t.name();
+        let text = match (self.settings.title_format.as_str(), &t.path) {
+            ("full_path", Some(p)) => p.display().to_string(),
+            ("name_folder", Some(p)) => match p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                Some(d) => format!("{name} ({})", d.display()),
+                None => name,
+            },
+            _ => name,
+        };
+        format!("{dirty}{text} - notepadpve")
+    }
+
+    // ---- tab management ----
+
+    fn alloc_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn activate(&mut self, i: usize) {
+        if i < self.tabs.len() {
+            self.active = i;
+            self.stamp += 1;
+            let st = self.stamp;
+            let t = &mut self.tabs[i];
+            t.mru = st;
+            t.view.want_focus = true;
+            self.session_dirty = true;
+        }
+    }
+
+    fn new_untitled(&mut self) {
+        if self.tabs.get(self.active).is_some_and(Tab::is_empty_clean_untitled) {
+            let i = self.active;
+            self.activate(i);
+            return;
+        }
+        let n = self.next_untitled;
+        self.next_untitled += 1;
+        let id = self.alloc_id();
+        let mut t = Tab::new(id, n, Editor::new(Document::new()));
+        t.view.want_focus = true;
+        let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+        self.tabs.insert(at, t);
+        self.activate(at);
+    }
+
+    /// Open the files from the command line, apply `:line:col`, and remember them for `--wait`.
+    fn open_targets(&mut self, ctx: &egui::Context, targets: Vec<crate::cli::Target>) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for t in targets {
+            let abs = std::path::absolute(&t.path).unwrap_or_else(|_| t.path.clone());
+            self.open_paths(ctx, vec![t.path.clone()]);
+            let Some(i) = self.tabs.iter().position(|x| x.path.as_deref().is_some_and(|q| same_file(q, &abs))) else { continue };
+            let tab = &mut self.tabs[i];
+            ids.push(tab.id);
+            if let Some(line) = t.line {
+                if tab.loading.is_some() {
+                    tab.goto = Some((line, t.col.unwrap_or(1)));
+                } else {
+                    tab.view.editor.goto_line(line, t.col.unwrap_or(1));
+                    tab.view.follow_caret = true;
+                }
+            }
+        }
+        ids
+    }
+
+    /// Standard input as a new, unsaved tab.
+    fn open_stdin(&mut self, text: String) -> Option<u64> {
+        self.new_untitled();
+        let t = &mut self.tabs[self.active];
+        if !t.view.editor.is_empty() {
+            return None;
+        }
+        let eol = t.view.editor.doc.meta.eol;
+        t.view.editor.insert(&crate::core::eol::convert(&text, eol));
+        t.view.editor.move_to(0, false);
+        Some(t.id)
+    }
+
+    /// Files handed over by a later start; focus the window; answer `--wait` clients when done.
+    fn poll_instance(&mut self, ctx: &egui::Context) {
+        let reqs: Vec<crate::instance::Request> = self.instance.as_ref().map(|s| s.rx.try_iter().collect()).unwrap_or_default();
+        for r in reqs {
+            let mut ids = self.open_targets(ctx, r.targets);
+            if let Some(text) = r.stdin {
+                ids.extend(self.open_stdin(text));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if r.wait {
+                self.waiters.push((ids, r.done));
+            }
+        }
+        let open: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        self.waiters.retain(|(ids, done)| {
+            let alive = ids.iter().any(|i| open.contains(i));
+            if !alive {
+                let _ = done.send(());
+            }
+            alive
+        });
+    }
+
+    fn open_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        for p in paths {
+            let p = std::path::absolute(&p).unwrap_or(p);
+            if p.is_dir() {
+                self.say(format!("{} is a folder", p.display()));
+                continue;
+            }
+            if let Some(i) = self.tabs.iter().position(|t| t.path.as_deref().is_some_and(|q| same_file(q, &p))) {
+                self.activate(i);
+                continue;
+            }
+            if !p.exists() {
+                self.say(format!("{}: file not found", p.display()));
+                continue;
+            }
+            let id = self.alloc_id();
+            let mut t = Tab::new(id, 0, Editor::new(Document::new()));
+            t.loading = Some(spawn_load(ctx, p.clone(), None));
+            t.path = Some(p);
+            // The first opened file replaces an empty, unmodified Untitled tab.
+            if self.tabs.get(self.active).is_some_and(Tab::is_empty_clean_untitled) {
+                let i = self.active;
+                self.tabs[i] = t;
+                self.activate(i);
+            } else {
+                let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+                self.tabs.insert(at, t);
+                self.activate(at);
+            }
+        }
+    }
+
+    /// Close without asking. Keeps one (empty) tab alive.
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let t = self.tabs.remove(i);
+        if let Some(s) = &self.store {
+            s.remove_backup(t.id);
+        }
+        if self.tabs.is_empty() {
+            self.new_untitled();
+        } else if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
+        }
+        // Prefer the most recently used tab after closing the active one.
+        if let Some((j, _)) = self.tabs.iter().enumerate().max_by_key(|(_, t)| t.mru) {
+            if i == self.active || self.tabs.len() == 1 {
+                self.activate(j);
+            }
+        }
+        self.session_dirty = true;
+    }
+
+    fn request_close(&mut self, i: usize) {
+        let Some(t) = self.tabs.get(i) else { return };
+        if t.dirty() {
+            self.dialog = Some(Dialog::CloseTab(t.id));
+            self.activate(i);
+        } else {
+            self.close_tab(i);
+        }
+    }
+
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn switch_mru(&mut self) {
+        let mut order: Vec<usize> = (0..self.tabs.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(self.tabs[i].mru));
+        if let Some(&i) = order.get(1) {
+            self.activate(i);
+        }
+    }
+
+    fn switch_visual(&mut self, delta: isize) {
+        let n = self.tabs.len() as isize;
+        let i = (self.active as isize + delta).rem_euclid(n) as usize;
+        self.activate(i);
+    }
+
+    // ---- saving ----
+
+    /// Save tab `i`. `as_new` forces a path dialog. `enc` changes encoding/BOM first
+    /// (reverted if the text cannot be represented). Returns true when written.
+    fn save_tab(&mut self, i: usize, as_new: bool, enc: Option<(&'static Encoding, Bom)>) -> bool {
+        let Some(t) = self.tabs.get(i) else { return false };
+        let path = match (&t.path, as_new) {
+            (Some(p), false) => p.clone(),
+            _ => {
+                let mut d = rfd::FileDialog::new();
+                d = d.set_file_name(if t.path.is_some() { t.name() } else { format!("{}.txt", t.name()) });
+                if let Some(dir) = t.path.as_deref().and_then(Path::parent) {
+                    d = d.set_directory(dir);
+                }
+                match d.save_file() {
+                    Some(p) => p,
+                    None => return false,
+                }
+            }
+        };
+        let t = &mut self.tabs[i];
+        let same_path = t.path.as_deref() == Some(path.as_path());
+        if t.view.editor.doc.meta.had_decode_errors && same_path && enc.is_none() {
+            self.say("Not saved: the file had undecodable bytes; use Save As to write a copy.");
+            return false;
+        }
+        let old_meta = t.view.editor.doc.meta.clone();
+        if let Some((e, bom)) = enc {
+            t.view.editor.doc.meta.encoding = e;
+            t.view.editor.doc.meta.bom = bom;
+            t.view.editor.doc.meta.had_decode_errors = false;
+        }
+        let bytes = match t.view.editor.doc.to_bytes(SavePolicy::KeepSource) {
+            Ok(b) => b,
+            Err(err) => {
+                t.view.editor.doc.meta = old_meta;
+                let shown: Vec<String> = err.first.iter().take(3).map(|(pos, c)| format!("'{c}' at char {pos}")).collect();
+                self.say(format!("Not saved: cannot be represented in that encoding: {}", shown.join(", ")));
+                return false;
+            }
+        };
+        match fileio::atomic_write(&path, &bytes) {
+            Ok(()) => {
+                let t = &mut self.tabs[i];
+                t.view.editor.mark_saved();
+                t.loaded_len = bytes.len() as u64;
+                t.base_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                t.follower = None;
+                t.banner = None;
+                t.backed_rev = t.view.editor.revision();
+                t.path = Some(path.clone());
+                let id = t.id;
+                if let Some(s) = &self.store {
+                    s.remove_backup(id);
+                }
+                self.say(format!("Saved {}", path.display()));
+                self.session_dirty = true;
+                true
+            }
+            Err(err) => {
+                self.tabs[i].view.editor.doc.meta = old_meta;
+                self.say(format!("Save failed: {err}"));
+                false
+            }
+        }
+    }
+
+    // ---- hot exit ----
+
+    fn hot_exit_blocker(&self) -> Option<String> {
+        if self.settings.ask_on_close {
+            return Some(String::new()); // no problem to report, just ask
+        }
+        if self.store.is_none() {
+            return Some("no data directory for backups".into());
+        }
+        let big = self.tabs.iter().find(|t| t.needs_backup() && t.view.editor.len() > BACKUP_SIZE_CAP_CHARS)?;
+        Some(format!("{} is too large for hot exit", big.name()))
+    }
+
+    /// Write the session file and (optionally) the backups of all unsaved tabs.
+    /// "Don't save": drop the changes but remember which files were open.
+    fn discard_unsaved(&mut self) {
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        self.tabs.retain(|t| t.path.is_some() || !t.needs_backup());
+        for t in &mut self.tabs {
+            if t.dirty() {
+                t.view.editor.mark_saved(); // stored as a plain file tab, read from disk next time
+            }
+        }
+        if self.tabs.is_empty() {
+            self.new_untitled();
+        }
+        self.active = active.and_then(|id| self.index_of(id)).unwrap_or(0);
+        if let Err(e) = self.persist(true, true) {
+            crate::applog::warn(&format!("session not written: {e}"));
+        }
+    }
+
+    fn persist(&self, clean_exit: bool, with_backups: bool) -> io::Result<()> {
+        let Some(store) = &self.store else { return Err(io::Error::other("no data directory")) };
+        let mut tabs = Vec::new();
+        let mut keep = Vec::new();
+        for t in &self.tabs {
+            if t.loading.is_some() {
+                if let Some(p) = &t.path {
+                    // Still loading: remember it as a plain file tab.
+                    let mut s = t.state();
+                    s.path = Some(p.display().to_string());
+                    s.dirty = false;
+                    tabs.push(s);
+                }
+                continue;
+            }
+            if t.needs_backup() {
+                if with_backups {
+                    store.write_backup(t.id, &t.view.editor.text())?;
+                }
+                keep.push(t.id);
+            }
+            tabs.push(t.state());
+        }
+        let file = SessionFile { schema: session::SCHEMA, clean_exit, active: self.active, next_untitled: self.next_untitled, tabs };
+        store.write_session(&file)?;
+        store.prune(&keep);
+        Ok(())
+    }
+
+    fn restore_session(&mut self, ctx: &egui::Context) {
+        let Some(store) = &self.store else { return };
+        let session = match store.read_session() {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                self.say(format!("Session not restored: {e}"));
+                return;
+            }
+        };
+        self.next_untitled = session.next_untitled.max(1);
+        let mut restored = 0usize;
+        let mut notes: Vec<String> = Vec::new();
+        for st in &session.tabs {
+            let path = st.path.as_ref().map(PathBuf::from);
+            if st.dirty {
+                let text = self.store.as_ref().map(|s| s.read_backup(st.doc_id));
+                match text {
+                    Some(Ok(text)) => {
+                        let id = self.alloc_id();
+                        let mut t = Tab::new(id, st.untitled.unwrap_or(0), Editor::new(st.document(&text)));
+                        t.view.editor.mark_dirty();
+                        let len = t.view.editor.len();
+                        t.view.editor.sel.anchor = st.anchor.min(len);
+                        t.view.editor.sel.head = st.head.min(len);
+                        t.view.follow_caret = true;
+                        t.loaded_len = st.base_len.unwrap_or(0);
+                        t.base_mtime = st.base_mtime_ms.map(|ms| UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64));
+                        if let Some(p) = &path {
+                            match std::fs::metadata(p) {
+                                Ok(m) => {
+                                    let changed = st.base_len != Some(m.len()) || m.modified().ok().map(to_ms) != st.base_mtime_ms;
+                                    if changed {
+                                        t.banner = Some(Banner::DiskChanged("The file changed on disk since your unsaved edits.".into()));
+                                    }
+                                }
+                                Err(_) => t.banner = Some(Banner::DiskChanged("The file no longer exists on disk.".into())),
+                            }
+                        }
+                        t.path = path;
+                        self.tabs.push(t);
+                        restored += 1;
+                    }
+                    _ => notes.push(format!("backup of {} is missing", st.path.as_deref().unwrap_or("an untitled document"))),
+                }
+            } else if let Some(p) = path {
+                if p.exists() {
+                    let id = self.alloc_id();
+                    let mut t = Tab::new(id, 0, Editor::new(Document::new()));
+                    t.loading = Some(spawn_load(ctx, p.clone(), None));
+                    t.path = Some(p);
+                    self.tabs.push(t);
+                } else {
+                    notes.push(format!("{p:?} no longer exists"));
+                }
+            } else {
+                let id = self.alloc_id();
+                self.tabs.push(Tab::new(id, st.untitled.unwrap_or(0), Editor::new(Document::new())));
+            }
+        }
+        self.active = session.active;
+        let mut msg = String::new();
+        if restored > 0 {
+            msg = format!("Restored {restored} unsaved document(s){}", if session.clean_exit { "" } else { " (recovered after an unexpected close)" });
+        } else if !session.clean_exit && !session.tabs.is_empty() {
+            msg = "Recovered after an unexpected close".into();
+        }
+        if !notes.is_empty() {
+            msg = format!("{msg}{}{}", if msg.is_empty() { "" } else { "; " }, notes.join("; "));
+        }
+        if !msg.is_empty() {
+            self.say(msg);
+        }
+    }
+
+    fn tick_backups(&mut self) {
+        let Some(store) = &self.store else { return };
+        let now = Instant::now();
+        let delay = Duration::from_millis(self.settings.backup_delay_ms);
+        let max_interval = Duration::from_secs(self.settings.backup_max_interval_s);
+        for t in &mut self.tabs {
+            if t.loading.is_some() {
+                continue;
+            }
+            let rev = t.view.editor.revision();
+            if rev != t.seen_rev {
+                t.seen_rev = rev;
+                t.last_change = now;
+                t.first_unbacked.get_or_insert(now);
+            }
+            if t.needs_backup() && rev != t.backed_rev && !t.backing.load(Ordering::Acquire) {
+                let due = now.duration_since(t.last_change) >= delay || t.first_unbacked.is_some_and(|f| now.duration_since(f) >= max_interval);
+                if due {
+                    t.backed_rev = rev;
+                    t.first_unbacked = None;
+                    t.backing.store(true, Ordering::Release);
+                    let (rope, id, flag) = (t.view.editor.doc.rope.clone(), t.id, t.backing.clone());
+                    let st = Store::new(store.dir().to_path_buf());
+                    std::thread::spawn(move || {
+                        let _reset = ResetOnDrop(flag);
+                        if let Err(e) = st.write_backup(id, &rope.to_string()) {
+                            crate::applog::warn(&format!("backup write failed: {e}"));
+                        }
+                    });
+                    self.session_dirty = true;
+                }
+            }
+        }
+        if self.session_dirty && now.duration_since(self.last_session_write) >= Duration::from_secs(1) {
+            self.session_dirty = false;
+            self.last_session_write = now;
+            if let Err(e) = self.persist(false, false) {
+                self.say(format!("Hot exit backup failed: {e}"));
+            }
+        }
+    }
+
+    // ---- loading and follow ----
+
+    fn poll_loads(&mut self, ctx: &egui::Context) {
+        let mut failed: Vec<(u64, String)> = Vec::new();
+        for t in &mut self.tabs {
+            let Some(l) = &t.loading else { continue };
+            match l.rx.try_recv() {
+                Ok(Ok(loaded)) => {
+                    t.loading = None;
+                    t.finish_load(loaded);
+                }
+                Ok(Err(e)) => {
+                    t.loading = None;
+                    failed.push((t.id, format!("{}: {e}", t.name())));
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    t.loading = None;
+                    failed.push((t.id, format!("{}: loading stopped unexpectedly", t.name())));
+                }
+            }
+        }
+        for (id, msg) in failed {
+            if let Some(i) = self.index_of(id) {
+                // A failed first load leaves an empty path-less tab; drop it.
+                self.tabs[i].path = None;
+                if self.tabs[i].view.editor.is_empty() {
+                    self.close_tab(i);
+                }
+            }
+            self.say(msg);
+        }
+    }
+
+    /// File watching (setting `file_watch`): once a second compare size and time of every open
+    /// file with what was loaded or saved. Follow tabs are handled by `poll_follow`.
+    fn poll_watch(&mut self, ctx: &egui::Context) {
+        if self.settings.file_watch == "off" || self.last_watch.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.last_watch = Instant::now();
+        let auto = self.settings.file_watch == "auto";
+        let mut notes: Vec<String> = Vec::new();
+        for t in &mut self.tabs {
+            let Some(path) = t.path.clone() else { continue };
+            if t.follow || t.loading.is_some() {
+                continue;
+            }
+            match std::fs::metadata(&path) {
+                Ok(m) => {
+                    t.missing_shown = false;
+                    let mtime = m.modified().ok();
+                    if m.len() == t.loaded_len && mtime == t.base_mtime {
+                        continue;
+                    }
+                    if t.dirty() {
+                        if !matches!(t.banner, Some(Banner::DiskChanged(_))) {
+                            t.banner = Some(Banner::DiskChanged("The file changed on disk since your unsaved edits.".into()));
+                        }
+                    } else if auto {
+                        t.view.editor.mark_saved();
+                        t.loading = Some(spawn_load(ctx, path.clone(), None));
+                        notes.push(format!("{} was changed on disk and reloaded", t.name()));
+                        continue;
+                    } else {
+                        t.banner = Some(Banner::Changed("The file changed on disk.".into()));
+                    }
+                    // Remember what we saw so "Ignore" / "Keep my version" is not asked again.
+                    t.loaded_len = m.len();
+                    t.base_mtime = mtime;
+                }
+                Err(_) => {
+                    if !t.missing_shown {
+                        t.missing_shown = true;
+                        t.banner = Some(Banner::DiskChanged("The file no longer exists on disk.".into()));
+                    }
+                }
+            }
+        }
+        for n in notes {
+            self.say(n);
+        }
+    }
+
+    fn poll_follow(&mut self, ctx: &egui::Context) {
+        let mut any = false;
+        let mut notes: Vec<String> = Vec::new();
+        for t in &mut self.tabs {
+            if !t.follow || t.loading.is_some() {
+                continue;
+            }
+            any = true;
+            let Some(path) = t.path.clone() else { continue };
+            if t.dirty() {
+                continue;
+            }
+            let enc = t.view.editor.doc.meta.encoding;
+            let len = t.loaded_len;
+            let f = t.follower.get_or_insert_with(|| Follower::new(&path, len, enc));
+            match f.poll() {
+                Ok(Poll::Idle) => {}
+                Ok(Poll::Appended(text)) => {
+                    let e = &mut t.view.editor;
+                    e.append_external(&text);
+                    e.move_to(e.len(), false);
+                    t.view.follow_caret = true;
+                }
+                Ok(Poll::Truncated) => {
+                    t.follower = None;
+                    t.loading = Some(spawn_load(ctx, path, None));
+                    notes.push("File was truncated or rotated: reloading".to_owned());
+                }
+                Err(err) => {
+                    t.follow = false;
+                    t.follower = None;
+                    notes.push(format!("Follow stopped: {err}"));
+                }
+            }
+        }
+        for n in notes {
+            self.say(n);
+        }
+        if any {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    // ---- UI ----
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        self.markdown_shortcuts(ctx);
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        let c = Modifiers::COMMAND;
+        let mut settings_key = false;
+        let mut palette_key = false;
+        let mut help_key = false;
+        let (mut save_as, mut save, mut new, mut open, mut close, mut follow, mut next_mru, mut prev) = (false, false, false, false, false, false, false, false);
+        let mut jump: Option<usize> = None;
+        let mut wrap = false;
+        // An extra Shift or Alt still matches a shorter shortcut, so the longer one is taken first.
+        ctx.input_mut(|i| {
+            save_as = i.consume_key(cs, Key::S);
+            save = i.consume_key(c, Key::S);
+            new = i.consume_key(c, Key::N);
+            open = i.consume_key(c, Key::O);
+            wrap = i.consume_key(cs, Key::W);
+            close = i.consume_key(c, Key::W);
+            follow = i.consume_key(cs, Key::F);
+            settings_key = i.consume_key(c, Key::Comma);
+            palette_key = i.consume_key(cs, Key::P);
+            help_key = i.consume_key(Modifiers::NONE, Key::F1);
+            prev = i.consume_key(cs, Key::Tab);
+            next_mru = i.consume_key(c, Key::Tab);
+            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+            let m = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::ALT };
+            for (n, k) in keys.iter().enumerate() {
+                if i.consume_key(m, *k) {
+                    jump = Some(n);
+                }
+            }
+        });
+        if help_key {
+            self.open_shortcuts();
+        }
+        if palette_key && self.palette.is_none() {
+            self.open_palette();
+        }
+        if settings_key {
+            self.settings_ui.get_or_insert_with(SettingsUi::default);
+        }
+        let a = self.active;
+        if save_as {
+            self.save_tab(a, true, None);
+        } else if save {
+            self.save_tab(a, false, None);
+        }
+        if new {
+            self.new_untitled();
+        }
+        if open {
+            self.open_dialog(ctx);
+        }
+        if close {
+            self.request_close(a);
+        }
+        if wrap {
+            self.dialog = Some(Dialog::Wrap { text: "80".into(), error: None, fresh: true });
+        }
+        if follow {
+            self.toggle_follow(a);
+        }
+        if next_mru {
+            self.switch_mru();
+        }
+        if prev {
+            self.switch_visual(-1);
+        }
+        if let Some(n) = jump {
+            // Alt+9 is "last tab".
+            let idx = if n == 8 { self.tabs.len() - 1 } else { n.min(self.tabs.len() - 1) };
+            self.activate(idx);
+        }
+    }
+
+    /// Insert Date/Time, file name, full path or the encoding name at the caret.
+    fn insert_info(&mut self, what: Insert) {
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        let text = match what {
+            Insert::DateTime => crate::platform::local_stamp(),
+            Insert::Date => crate::platform::local_stamp().chars().take(10).collect(),
+            Insert::FileName => t.path.as_deref().map_or_else(|| "Untitled".to_owned(), file_name),
+            Insert::FullPath => t.path.as_ref().map_or_else(|| "Untitled".to_owned(), |p| p.display().to_string()),
+            Insert::Encoding => t.view.editor.doc.meta.encoding.name().to_lowercase(),
+        };
+        t.view.editor.insert(&text);
+        t.view.follow_caret = true;
+    }
+
+    /// Copy Add (Ctrl+E): append the selection to the text already on the clipboard.
+    fn copy_add(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        if t.view.editor.sel.is_empty() {
+            return;
+        }
+        let sel = t.view.editor.selected_text();
+        let old = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+        let combined = format!("{old}{sel}");
+        ctx.copy_text(combined.clone());
+        push_clip(&mut self.clip_history, combined);
+    }
+
+    /// Ctrl+F, Ctrl+H, F3, Shift+F3, Ctrl+F3, Ctrl+Shift+F3, Ctrl+G.
+    /// Bookmark command: 0 toggle at the caret line, 1 next, 2 previous, 3 clear all.
+    /// Toggle line comment (`stream` false) or block comment on the selection for the tab's language.
+    fn comment_action(&mut self, stream: bool) {
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        let name = t.view.syntax.language().map_or("Plain Text", |i| crate::core::highlight::LANGS[i].name);
+        let c = crate::core::highlight::comments(name);
+        let done = if stream {
+            c.block.is_some_and(|(o, cl)| t.view.editor.toggle_block_comment(o, cl))
+        } else {
+            c.line.is_some_and(|tok| t.view.editor.toggle_line_comment(tok, c.at_indent))
+        };
+        if !done {
+            let why = if stream && c.block.is_none() || !stream && c.line.is_none() { format!("{name} has no {} comment", if stream { "block" } else { "line" }) } else if stream { "Select the text to comment first".to_owned() } else { "Nothing to comment here".to_owned() };
+            self.say(why);
+        }
+    }
+
+    fn bookmark_action(&mut self, what: u8) {
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        let ed = &mut t.view.editor;
+        let line = ed.line_of(ed.sel.head);
+        match what {
+            0 => ed.toggle_bookmark(line),
+            3 => ed.bookmarks.clear(),
+            _ => {
+                let target = if what == 1 { ed.next_bookmark(line) } else { ed.prev_bookmark(line) };
+                match target {
+                    Some(l) => {
+                        ed.goto_line(l + 1, 1);
+                        t.view.follow_caret = true;
+                    }
+                    None => self.say("No bookmarks"),
+                }
+            }
+        }
+    }
+
+    fn handle_search_shortcuts(&mut self, ctx: &egui::Context) {
+        let c = Modifiers::COMMAND;
+        let (mut find, mut repl, mut next, mut prev, mut sel_next, mut sel_prev, mut goto, mut copy_add, mut modify, mut align) = (false, false, false, false, false, false, false, false, false, false);
+        let mut column = false;
+        let mut wrap_key = false;
+        let (mut fold_key, mut fold_all_key) = (false, false);
+        let mut comment_key = false;
+        let (mut bm_toggle, mut bm_next, mut bm_prev, mut bm_clear) = (false, false, false, false);
+        let (mut enclose, mut tag, mut ins_dt, mut ins_date, mut ins_name, mut ins_path, mut ins_enc) = (false, false, false, false, false, false, false);
+        ctx.input_mut(|i| {
+            // Longest modifier set first (see handle_shortcuts).
+            fold_all_key = i.consume_key(c | Modifiers::ALT, Key::F);
+            find = i.consume_key(c, Key::F);
+            repl = i.consume_key(c, Key::H);
+            sel_prev = i.consume_key(c | Modifiers::SHIFT, Key::F3);
+            sel_next = i.consume_key(c, Key::F3);
+            prev = i.consume_key(Modifiers::SHIFT, Key::F3);
+            next = i.consume_key(Modifiers::NONE, Key::F3);
+            goto = i.consume_key(c, Key::G);
+            copy_add = i.consume_key(c, Key::E);
+            modify = i.consume_key(Modifiers::ALT, Key::M);
+            align = i.consume_key(Modifiers::ALT, Key::J);
+            enclose = i.consume_key(Modifiers::ALT, Key::Q);
+            comment_key = i.consume_key(c, Key::Q) || i.consume_key(c, Key::Slash);
+            column = i.consume_key(Modifiers::ALT, Key::C);
+            wrap_key = i.consume_key(Modifiers::ALT, Key::Z);
+            fold_key = i.consume_key(c | Modifiers::SHIFT, Key::OpenBracket);
+            bm_clear = i.consume_key(c | Modifiers::SHIFT, Key::F2);
+            bm_toggle = i.consume_key(c, Key::F2);
+            bm_prev = i.consume_key(Modifiers::SHIFT, Key::F2);
+            bm_next = i.consume_key(Modifiers::NONE, Key::F2);
+            tag = i.consume_key(Modifiers::ALT, Key::X);
+            ins_date = i.consume_key(c | Modifiers::SHIFT, Key::F5);
+            ins_dt = i.consume_key(c, Key::F5);
+            ins_path = i.consume_key(c | Modifiers::SHIFT, Key::F9);
+            ins_name = i.consume_key(c, Key::F9);
+            ins_enc = i.consume_key(c, Key::F8);
+        });
+        if copy_add {
+            self.copy_add(ctx);
+        }
+        if modify {
+            self.dialog = Some(Dialog::ModifyLines { prefix: String::new(), append: String::new(), fresh: true });
+        }
+        if align {
+            self.dialog = Some(Dialog::Align { mode: AlignMode::Left });
+        }
+        if column {
+            let on = self.tabs.get(self.active).is_some_and(|t| t.view.column_mode);
+            self.set_column_mode(self.active, !on);
+        }
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if fold_key {
+                t.view.toggle_fold_at_caret();
+            }
+            if fold_all_key {
+                t.view.toggle_all_folds();
+            }
+        }
+        if comment_key {
+            self.comment_action(false);
+        }
+        if wrap_key {
+            self.settings.word_wrap = !self.settings.word_wrap;
+        }
+        if bm_toggle || bm_next || bm_prev || bm_clear {
+            self.bookmark_action(if bm_toggle { 0 } else if bm_next { 1 } else if bm_prev { 2 } else { 3 });
+        }
+        if enclose {
+            self.dialog = Some(Dialog::EncloseWith { before: String::new(), after: String::new(), fresh: true });
+        }
+        if tag {
+            self.dialog = Some(Dialog::InsertTag { text: String::new(), fresh: true });
+        }
+        for (hit, what) in [(ins_dt, Insert::DateTime), (ins_date, Insert::Date), (ins_name, Insert::FileName), (ins_path, Insert::FullPath), (ins_enc, Insert::Encoding)] {
+            if hit {
+                self.insert_info(what);
+            }
+        }
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        if find {
+            self.find.open_panel(&t.view, false);
+        }
+        if repl {
+            self.find.open_panel(&t.view, true);
+        }
+        if next {
+            self.find.find_again(&mut t.view, true);
+        }
+        if prev {
+            self.find.find_again(&mut t.view, false);
+        }
+        if sel_next {
+            self.find.find_selection(&mut t.view, true);
+        }
+        if sel_prev {
+            self.find.find_selection(&mut t.view, false);
+        }
+        if goto {
+            self.dialog = Some(Dialog::GotoLine { text: String::new(), error: None, fresh: true });
+        }
+    }
+
+    /// Ctrl+Plus / Ctrl+= / Ctrl+Minus, Ctrl+0, Ctrl+mouse wheel (and touchpad pinch).
+    fn handle_zoom(&mut self, ctx: &egui::Context) {
+        let c = Modifiers::COMMAND;
+        let (mut inc, mut dec, mut reset, mut factor) = (false, false, false, 1.0f32);
+        ctx.input_mut(|i| {
+            inc = i.consume_key(c, Key::Plus) || i.consume_key(c, Key::Equals) || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Equals);
+            dec = i.consume_key(c, Key::Minus);
+            reset = i.consume_key(c, Key::Num0);
+            factor = i.zoom_delta();
+        });
+        if inc {
+            self.zoom = zoom::zoom_in(self.zoom);
+        }
+        if dec {
+            self.zoom = zoom::zoom_out(self.zoom);
+        }
+        if reset {
+            self.zoom = zoom::DEFAULT;
+        }
+        if (factor - 1.0).abs() > f32::EPSILON {
+            self.zoom = zoom::scaled(self.zoom, factor);
+        }
+    }
+
+    fn toggle_follow(&mut self, i: usize) {
+        if let Some(t) = self.tabs.get_mut(i) {
+            t.follow = !t.follow;
+            t.follower = None;
+            if t.follow {
+                // Follow and column mode never combine.
+                t.view.column_mode = false;
+                t.view.editor.column_clear();
+            }
+        }
+    }
+
+    /// Switch column mode for tab `i`; it turns Follow off.
+    fn set_column_mode(&mut self, i: usize, on: bool) {
+        let follow = self.tabs.get(i).is_some_and(|t| t.follow);
+        if on && follow {
+            self.toggle_follow(i);
+        }
+        if let Some(t) = self.tabs.get_mut(i) {
+            t.view.column_mode = on;
+            if !on {
+                t.view.editor.column_clear();
+            }
+            t.view.want_focus = true;
+        }
+    }
+
+    fn open_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(files) = rfd::FileDialog::new().pick_files() {
+            self.open_paths(ctx, files);
+        }
+    }
+
+    fn reload_as(&mut self, ctx: &egui::Context, i: usize, enc: &'static Encoding) {
+        let Some(t) = self.tabs.get_mut(i) else { return };
+        let Some(path) = t.path.clone() else {
+            self.say("Reload as encoding needs a saved file");
+            return;
+        };
+        if t.dirty() {
+            self.say("Save or close your changes before reloading with another encoding");
+            return;
+        }
+        t.loading = Some(spawn_load(ctx, path, Some(enc)));
+    }
+
+    fn menu_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("menu").frame(menu_frame(ctx)).show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                // Roomier menu titles (like the Windows menus); "File" lines up with the first tab's name.
+                ui.spacing_mut().button_padding.x = 10.0;
+                // Too narrow for all menus side by side: they collapse into one hamburger menu.
+                let narrow = ctx.screen_rect().width() < self.menu_need + 24.0;
+                if narrow {
+                    ui.menu_button("\u{2630}", |ui| self.menus(ui, ctx));
+                } else {
+                    let x0 = ui.cursor().left();
+                    self.menus(ui, ctx);
+                    self.menu_need = ui.cursor().left() - x0;
+                }
+            });
+        });
+    }
+
+    /// The top-level menus (side by side in the bar, or nested inside the hamburger menu).
+    fn menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let a = self.active;
+                ui.menu_button("File", |ui| {
+                    ui.set_min_width(230.0);
+                    if ui.add(mi("Command Palette…", "Ctrl+Shift+P")).clicked() {
+                        ui.close_menu();
+                        self.open_palette();
+                    }
+                    ui.separator();
+                    if ui.add(mi("New", "Ctrl+N")).clicked() {
+                        self.new_untitled();
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Open…", "Ctrl+O")).clicked() {
+                        ui.close_menu();
+                        self.open_dialog(ctx);
+                    }
+                    if ui.add(mi("Save", "Ctrl+S")).clicked() {
+                        ui.close_menu();
+                        self.save_tab(a, false, None);
+                    }
+                    if ui.add(mi("Save As…", "Ctrl+Shift+S")).clicked() {
+                        ui.close_menu();
+                        self.save_tab(a, true, None);
+                    }
+                    if ui.add(mi("Close Tab", "Ctrl+W")).clicked() {
+                        ui.close_menu();
+                        self.request_close(a);
+                    }
+                    ui.separator();
+                    if ui.add(mi("Settings…", "Ctrl+,")).clicked() {
+                        ui.close_menu();
+                        self.settings_ui = Some(SettingsUi::default());
+                    }
+                    if ui.button("Clear hot-exit backups").clicked() {
+                        ui.close_menu();
+                        if let Some(s) = &self.store {
+                            s.clear();
+                        }
+                        self.session_dirty = true;
+                        self.say("Backups cleared (they are written again for unsaved tabs)");
+                        for t in &mut self.tabs {
+                            t.backed_rev = 0;
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("About PVE Notepad…").clicked() {
+                        ui.close_menu();
+                        self.open_about();
+                    }
+                    if ui.button("Exit").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("Edit", |ui| {
+                    ui.set_min_width(230.0);
+                    let a = self.active;
+                    let Some(t) = self.tabs.get_mut(a) else { return };
+                    let ed = &mut t.view.editor;
+                    if ui.add(mi("Undo", "Ctrl+Z")).clicked() {
+                        ed.undo();
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Redo", "Ctrl+Y")).clicked() {
+                        ed.redo();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.add(mi("Find…", "Ctrl+F")).clicked() {
+                        self.find.open_panel(&t.view, false);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Replace…", "Ctrl+H")).clicked() {
+                        self.find.open_panel(&t.view, true);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Find Next", "F3")).clicked() {
+                        self.find.find_again(&mut t.view, true);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Find Previous", "Shift+F3")).clicked() {
+                        self.find.find_again(&mut t.view, false);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Find Selection", "Ctrl+F3")).clicked() {
+                        self.find.find_selection(&mut t.view, true);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Go to Line…", "Ctrl+G")).clicked() {
+                        self.dialog = Some(Dialog::GotoLine { text: String::new(), error: None, fresh: true });
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    let ed = &mut t.view.editor;
+                    if ui.add(mi("Paste as Plain Text", "Ctrl+Shift+V")).on_hover_text("Ctrl+Shift+V pastes the clipboard as unformatted text").clicked() {
+                        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                            Ok(text) => ed.insert(&crate::core::eol::convert(&text, ed.doc.meta.eol)),
+                            Err(e) => crate::applog::warn(&format!("paste failed: {e}")),
+                        }
+                        ui.close_menu();
+                    }
+                    ui.add_enabled_ui(!self.clip_history.is_empty(), |ui| {
+                        ui.menu_button("Paste from History", |ui| {
+                            ui.set_min_width(260.0);
+                            let mut pick = None;
+                            for (i, h) in self.clip_history.iter().enumerate() {
+                                let one: String = h.chars().map(|c| if c.is_control() { ' ' } else { c }).take(48).collect();
+                                if ui.button(one).clicked() {
+                                    pick = Some(i);
+                                    ui.close_menu();
+                                }
+                            }
+                            if let Some(i) = pick {
+                                let text = self.clip_history[i].clone();
+                                let ed = &mut self.tabs[a].view.editor;
+                                ed.insert(&crate::core::eol::convert(&text, ed.doc.meta.eol));
+                            }
+                        });
+                    });
+                    if ui.add(mi("Copy Add", "Ctrl+E")).on_hover_text("Append the selection to the clipboard").clicked() {
+                        self.copy_add(ctx);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Clear Clipboard", "")).clicked() {
+                        self.clip_history.clear();
+                        if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.clear()) {
+                            crate::applog::warn(&format!("clear clipboard failed: {e}"));
+                        }
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.menu_button("Insert", |ui| {
+                        for (label, key, what) in [
+                            ("Date and Time", "Ctrl+F5", Insert::DateTime),
+                            ("Date", "Ctrl+Shift+F5", Insert::Date),
+                            ("File Name", "Ctrl+F9", Insert::FileName),
+                            ("Full Path", "Ctrl+Shift+F9", Insert::FullPath),
+                            ("Encoding Name", "Ctrl+F8", Insert::Encoding),
+                        ] {
+                            if ui.add(mi(label, key)).clicked() {
+                                self.insert_info(what);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    let ed = &mut self.tabs[a].view.editor;
+                    if ui.add(mi("Select All", "Ctrl+A")).clicked() {
+                        ed.select_all();
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Unselect", "Esc")).clicked() {
+                        ed.unselect();
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Lines", |ui| {
+                    ui.set_min_width(230.0);
+                    let a = self.active;
+                    let Some(t) = self.tabs.get_mut(a) else { return };
+                    let ed = &mut t.view.editor;
+                    if ui.add(mi("Duplicate Line", "Ctrl+D")).clicked() {
+                        ed.duplicate_line();
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Delete Line", "Ctrl+Shift+D")).clicked() {
+                        ed.delete_line();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.add(mi("Move Line Up", "Ctrl+Shift+Up")).clicked() {
+                        ed.move_lines(true);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Move Line Down", "Ctrl+Shift+Down")).clicked() {
+                        ed.move_lines(false);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.add(mi("Indent", "Tab")).clicked() {
+                        ed.indent_lines(false);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Unindent", "Shift+Tab")).clicked() {
+                        ed.indent_lines(true);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Join Lines", "Ctrl+J")).clicked() {
+                        ed.join_lines();
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Bookmarks", |ui| {
+                    ui.set_min_width(230.0);
+                    let n = self.tabs.get(self.active).map_or(0, |t| t.view.editor.bookmarks.len());
+                    let mut act = None;
+                    if ui.add(mi("Toggle Bookmark", "Ctrl+F2")).clicked() {
+                        act = Some(0);
+                    }
+                    ui.add_enabled_ui(n > 0, |ui| {
+                        if ui.add(mi("Next Bookmark", "F2")).clicked() {
+                            act = Some(1);
+                        }
+                        if ui.add(mi("Previous Bookmark", "Shift+F2")).clicked() {
+                            act = Some(2);
+                        }
+                        if ui.add(mi("Clear All Bookmarks", "Ctrl+Shift+F2")).clicked() {
+                            act = Some(3);
+                        }
+                    });
+                    if let Some(a) = act {
+                        ui.close_menu();
+                        self.bookmark_action(a);
+                    }
+                });
+                ui.menu_button("Manipulation", |ui| {
+                    ui.set_min_width(230.0);
+                    let a = self.active;
+                    if self.tabs.get(a).is_none() {
+                        return;
+                    }
+                    let ed = &mut self.tabs[a].view.editor;
+                    if ui.add(mi("Uppercase", "Ctrl+Shift+U")).clicked() {
+                        ed.convert_case(true);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Lowercase", "Ctrl+U")).clicked() {
+                        ed.convert_case(false);
+                        ui.close_menu();
+                    }
+                    ui.menu_button("Convert", |ui| {
+                        use crate::core::textops::TextOp;
+                        let ed = &mut self.tabs[a].view.editor;
+                        for (label, op) in [
+                            ("Invert Case", TextOp::InvertCase),
+                            ("Title Case", TextOp::TitleCase),
+                            ("Sentence Case", TextOp::SentenceCase),
+                            ("URL Encode", TextOp::UrlEncode),
+                            ("URL Decode", TextOp::UrlDecode),
+                            ("Escape C Characters", TextOp::EscapeC),
+                            ("Unescape C Characters", TextOp::UnescapeC),
+                            ("Characters to Hex", TextOp::CharToHex),
+                            ("Hex to Characters", TextOp::HexToChar),
+                            ("Increase Number", TextOp::IncreaseNumber),
+                            ("Decrease Number", TextOp::DecreaseNumber),
+                        ] {
+                            if ui.button(label).clicked() {
+                                ed.text_op(op);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.add(mi("Toggle Line Comment", "Ctrl+Q")).clicked() {
+                        ui.close_menu();
+                        self.comment_action(false);
+                    }
+                    if ui.add(mi("Toggle Block Comment", "")).clicked() {
+                        ui.close_menu();
+                        self.comment_action(true);
+                    }
+                    ui.separator();
+                    ui.menu_button("Enclose Selection", |ui| {
+                        let ed = &mut self.tabs[a].view.editor;
+                        for (before, after) in [("\"", "\""), ("'", "'"), ("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"), ("`", "`"), ("<b>", "</b>"), ("<i>", "</i>")] {
+                            if ui.button(format!("{before} … {after}")).clicked() {
+                                ed.enclose_selection(before, after);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if ui.add(mi("Enclose Selection With…", "Alt+Q")).clicked() {
+                        self.dialog = Some(Dialog::EncloseWith { before: String::new(), after: String::new(), fresh: true });
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Insert Tag…", "Alt+X")).clicked() {
+                        self.dialog = Some(Dialog::InsertTag { text: String::new(), fresh: true });
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.add(mi("Complete Word", "Ctrl+Enter")).clicked() {
+                        self.tabs[a].view.start_completion();
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Formatting", |ui| {
+                    use crate::core::textops::LineOp;
+                    ui.set_min_width(230.0);
+                    let a = self.active;
+                    if self.tabs.get(a).is_none() {
+                        return;
+                    }
+                    if ui.add(mi("Modify Lines…", "Alt+M")).clicked() {
+                        self.dialog = Some(Dialog::ModifyLines { prefix: String::new(), append: String::new(), fresh: true });
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Align Lines…", "Alt+J")).clicked() {
+                        self.dialog = Some(Dialog::Align { mode: AlignMode::Left });
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Wrap to Column…", "Ctrl+Shift+W")).clicked() {
+                        self.dialog = Some(Dialog::Wrap { text: "80".into(), error: None, fresh: true });
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    let ed = &mut self.tabs[a].view.editor;
+                    for (label, op) in [
+                        ("Trim Trailing Whitespace", None),
+                        ("Compress Whitespace", Some(LineOp::CompressWhitespace)),
+                        ("Remove Blank Lines", Some(LineOp::RemoveBlankLines)),
+                        ("Merge Blank Lines", Some(LineOp::MergeBlankLines)),
+                        ("Strip First Character", Some(LineOp::StripFirstChar)),
+                        ("Strip Last Character", Some(LineOp::StripLastChar)),
+                        ("Pad With Spaces", Some(LineOp::PadWithSpaces)),
+                        ("Tabify Indentation", Some(LineOp::Tabify)),
+                        ("Untabify", Some(LineOp::Untabify)),
+                    ] {
+                        if ui.button(label).clicked() {
+                            match op {
+                                Some(op) => ed.line_op(op),
+                                None => ed.trim_trailing(),
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                });
+                ui.menu_button("Sort", |ui| {
+                    use crate::core::textops::LineOp;
+                    ui.set_min_width(230.0);
+                    let a = self.active;
+                    let Some(t) = self.tabs.get_mut(a) else { return };
+                    // Whole document when nothing is selected, else the selected lines.
+                    // Not available with a column box (column mode).
+                    let usable = !t.view.column_mode && t.view.editor.column.is_none();
+                    let ed = &mut t.view.editor;
+                    ui.add_enabled_ui(usable, |ui| {
+                        if ui.add(mi("Sort Lines Ascending", "")).clicked() {
+                            ed.sort_lines(false, true);
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Sort Lines Descending", "")).clicked() {
+                            ed.sort_lines(true, true);
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Sort Lines Natural", "")).clicked() {
+                            ed.line_op(LineOp::SortNatural);
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Sort Lines Natural Descending", "")).clicked() {
+                            ed.line_op(LineOp::SortNaturalDesc);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.add(mi("Remove Duplicate Lines", "")).clicked() {
+                            ed.line_op(LineOp::RemoveDuplicates);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.label(egui::RichText::new("Selected lines, or all lines if nothing is selected").weak().small());
+                });
+                ui.menu_button("Column", |ui| {
+                    ui.set_min_width(230.0);
+                    let a = self.active;
+                    if self.tabs.get(a).is_none() {
+                        return;
+                    }
+                    let mut on = self.tabs[a].view.column_mode;
+                    if ui.checkbox(&mut on, "Column mode  (Alt+C)").changed() {
+                        self.set_column_mode(a, on);
+                    }
+                    ui.label(egui::RichText::new("Alt+drag or Shift+Alt+arrows").weak().small());
+                    ui.separator();
+                    let has_box = self.tabs[a].view.editor.column.is_some();
+                    ui.add_enabled_ui(has_box, |ui| {
+                        let ed = &mut self.tabs[a].view.editor;
+                        if ui.add(mi("Copy", "Ctrl+C")).clicked() {
+                            let t = ed.column_selected_text();
+                            ui.ctx().copy_text(t.clone());
+                            push_clip(&mut self.clip_history, t);
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Cut", "Ctrl+X")).clicked() {
+                            let t = ed.column_selected_text();
+                            ui.ctx().copy_text(t.clone());
+                            push_clip(&mut self.clip_history, t);
+                            ed.column_delete();
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Paste Into Every Row", "Ctrl+V")).clicked() {
+                            if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                                let text = crate::core::eol::convert(&text, ed.doc.meta.eol);
+                                ed.column_paste(&text);
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Delete", "Del")).clicked() {
+                            ed.column_delete();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.add(mi("Number Rows", "")).clicked() {
+                            ed.column_number_rows();
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Uppercase", "Ctrl+Shift+U")).clicked() {
+                            ed.column_map(&|t| t.to_uppercase());
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Lowercase", "Ctrl+U")).clicked() {
+                            ed.column_map(&|t| t.to_lowercase());
+                            ui.close_menu();
+                        }
+                        if ui.add(mi("Indent", "Tab")).clicked() {
+                            ed.column_insert("\t");
+                            ui.close_menu();
+                        }
+                    });
+                });
+                ui.menu_button("Markdown", |ui| self.markdown_menu(ui));
+                ui.menu_button("Language", |ui| {
+                    use crate::core::highlight::LANGS;
+                    ui.set_min_width(200.0);
+                    let a = self.active;
+                    let Some(t) = self.tabs.get_mut(a) else { return };
+                    let cur = t.view.syntax.language();
+                    let auto = !t.view.lang_manual;
+                    if ui.selectable_label(auto, "Auto-detect").clicked() {
+                        t.view.lang_manual = false;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    const COMMON: [&str; 13] = ["Plain Text", "Log File", "Markdown", "HTML", "CSS", "JavaScript", "TypeScript", "JSON", "XML", "YAML", "Python", "SQL", "Shell"];
+                    let mut pick = |ui: &mut egui::Ui, i: usize| {
+                        let l = &LANGS[i];
+                        let on = !auto && cur == Some(i);
+                        if ui.selectable_label(on, l.name).clicked() {
+                            t.view.lang_manual = true;
+                            t.view.syntax.set_language(if l.name == "Plain Text" { None } else { Some(i) });
+                            ui.close_menu();
+                        }
+                    };
+                    for i in (0..LANGS.len()).filter(|&i| COMMON.contains(&LANGS[i].name)) {
+                        pick(ui, i);
+                    }
+                    ui.separator();
+                    ui.menu_button("More languages", |ui| {
+                        for i in (0..LANGS.len()).filter(|&i| !COMMON.contains(&LANGS[i].name)) {
+                            pick(ui, i);
+                        }
+                    });
+                });
+                ui.menu_button("Encoding", |ui| {
+                    ui.set_min_width(230.0);
+                    ui.menu_button("Reload as", |ui| {
+                        for (label, name, _) in ENCODINGS {
+                            if ui.button(*label).clicked() {
+                                ui.close_menu();
+                                if let Some(e) = Encoding::for_label(name.as_bytes()) {
+                                    self.reload_as(ctx, a, e);
+                                }
+                            }
+                        }
+                    });
+                    ui.menu_button("Save with encoding", |ui| {
+                        for (label, name, bom) in ENCODINGS {
+                            if ui.button(*label).clicked() {
+                                ui.close_menu();
+                                if let Some(e) = Encoding::for_label(name.as_bytes()) {
+                                    self.save_tab(a, false, Some((e, *bom)));
+                                }
+                            }
+                        }
+                    });
+                    ui.menu_button("Convert line endings", |ui| {
+                        for eol in [Eol::CrLf, Eol::Lf, Eol::Cr] {
+                            if ui.button(eol.label()).clicked() {
+                                ui.close_menu();
+                                if let Some(t) = self.tabs.get_mut(a) {
+                                    t.view.editor.convert_eol(eol);
+                                }
+                            }
+                        }
+                    });
+                });
+                ui.menu_button("View", |ui| {
+                    ui.set_min_width(230.0);
+                    ui.menu_button("Zoom", |ui| {
+                        if ui.add(mi("Zoom In", "Ctrl++")).clicked() {
+                            self.zoom = zoom::zoom_in(self.zoom);
+                        }
+                        if ui.add(mi("Zoom Out", "Ctrl+-")).clicked() {
+                            self.zoom = zoom::zoom_out(self.zoom);
+                        }
+                        if ui.add(mi("Restore Default Zoom", "Ctrl+0")).clicked() {
+                            self.zoom = zoom::DEFAULT;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.separator();
+                    ui.menu_button("Theme", |ui| {
+                        let mut pick: Option<String> = None;
+                        let mut item = |ui: &mut egui::Ui, key: &str, label: &str, cur: &str| {
+                            if ui.selectable_label(cur == key, label).clicked() {
+                                pick = Some(key.to_owned());
+                                ui.close_menu();
+                            }
+                        };
+                        let cur = self.settings.theme.clone();
+                        item(ui, "system", "System", &cur);
+                        item(ui, "light", "Light", &cur);
+                        item(ui, "dark", "Dark", &cur);
+                        if !self.user_themes.is_empty() {
+                            ui.separator();
+                        }
+                        for t in &self.user_themes {
+                            item(ui, &t.name, &t.name, &cur);
+                        }
+                        if let Some(p) = pick {
+                            self.settings.theme = p;
+                        }
+                    });
+                    ui.add(egui::Checkbox::new(&mut self.settings.word_wrap, "Word wrap  (Alt+Z)"));
+                    ui.checkbox(&mut self.settings.folding, "Folding");
+                    ui.add_enabled_ui(self.settings.folding, |ui| {
+                        let a = self.active;
+                        if ui.add(mi("Toggle Fold", "Ctrl+Shift+[")).clicked() {
+                            ui.close_menu();
+                            if let Some(t) = self.tabs.get_mut(a) {
+                                t.view.toggle_fold_at_caret();
+                            }
+                        }
+                        if ui.add(mi("Toggle All Folds", "Ctrl+Alt+F")).clicked() {
+                            ui.close_menu();
+                            if let Some(t) = self.tabs.get_mut(a) {
+                                t.view.toggle_all_folds();
+                            }
+                        }
+                        if ui.add(mi("Expand All Folds", "")).clicked() {
+                            ui.close_menu();
+                            if let Some(t) = self.tabs.get_mut(a) {
+                                t.view.expand_all_folds();
+                            }
+                        }
+                    });
+                    ui.checkbox(&mut self.settings.highlight_syntax, "Syntax highlighting");
+                    ui.menu_button("Show", |ui| {
+                        ui.checkbox(&mut self.settings.indent_guides, "Indent guides");
+                        ui.checkbox(&mut self.settings.match_braces, "Matching brackets");
+                        ui.checkbox(&mut self.settings.show_whitespace, "Whitespace and tabs");
+                        ui.checkbox(&mut self.settings.show_eol, "Line breaks (CR, LF, CRLF)");
+                        ui.checkbox(&mut self.settings.highlight_current_line, "Highlight current line");
+                        ui.checkbox(&mut self.settings.mark_occurrences, "Mark occurrences");
+                        let mut on = self.settings.long_line_column > 0;
+                        if ui.checkbox(&mut on, "Long line marker (column 80)").changed() {
+                            self.settings.long_line_column = if on { 80 } else { 0 };
+                        }
+                    });
+                    let mut numbers = self.line_numbers;
+                    if ui.checkbox(&mut numbers, "Line numbers").changed() {
+                        self.line_numbers = numbers;
+                    }
+                    let mut follow = self.tabs.get(a).is_some_and(|t| t.follow);
+                    if ui.checkbox(&mut follow, "Follow file (Ctrl+Shift+F)").clicked() {
+                        self.toggle_follow(a);
+                    }
+                    if ui.add(mi("Next tab (most recently used)", "Ctrl+Tab")).clicked() {
+                        ui.close_menu();
+                        self.switch_mru();
+                    }
+                    if ui.add(mi("Previous tab", "Ctrl+Shift+Tab")).clicked() {
+                        ui.close_menu();
+                        self.switch_visual(-1);
+                    }
+                });
+                ui.menu_button("Help", |ui| {
+                    if ui.add(mi("Keyboard Shortcuts", "F1")).clicked() {
+                        ui.close_menu();
+                        self.open_shortcuts();
+                    }
+                    if ui.add(mi("Command Palette…", "Ctrl+Shift+P")).clicked() {
+                        ui.close_menu();
+                        self.open_palette();
+                    }
+                });
+    }
+
+    /// Save, Undo, Redo, Column, Follow, Find buttons; `ui` lays out right to left.
+    fn action_buttons(&mut self, ui: &mut egui::Ui) {
+        let a = self.active;
+            let Some(t) = self.tabs.get(a) else { return };
+            let (can_undo, can_redo, follow, dirty) = (t.view.editor.can_undo(), t.view.editor.can_redo(), t.follow, t.view.editor.is_dirty());
+            if icon_button(ui, '\u{E721}', "Find", "Find (Ctrl+F)", true, false) {
+                let t = &mut self.tabs[a];
+                self.find.open_panel(&t.view, false);
+            }
+            if icon_button(ui, '\u{E81C}', "Follow", "Follow file (Ctrl+Shift+F)", true, follow) {
+                self.toggle_follow(a);
+            }
+            let column = self.tabs[a].view.column_mode;
+            if icon_button(ui, '\u{E8A1}', "Column", "Column mode (Alt+C)", true, column) {
+                self.set_column_mode(a, !column);
+            }
+            if icon_button(ui, '\u{E7A6}', "Redo", "Redo (Ctrl+Y)", can_redo, false) {
+                self.tabs[a].view.editor.redo();
+            }
+            if icon_button(ui, '\u{E7A7}', "Undo", "Undo (Ctrl+Z)", can_undo, false) {
+                self.tabs[a].view.editor.undo();
+            }
+            if icon_button(ui, '\u{E74E}', "Save", "Save (Ctrl+S)", dirty || self.tabs[a].path.is_none(), false) {
+                self.save_tab(a, false, None);
+            }
+    }
+
+    fn tab_strip(&mut self, ctx: &egui::Context) {
+        // Labels, with the folder added when two tabs share a file name.
+        let names: Vec<String> = self.tabs.iter().map(Tab::name).collect();
+        let labels: Vec<String> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let dup = names.iter().enumerate().any(|(j, n)| j != i && *n == names[i]);
+                let mut s = names[i].clone();
+                if dup {
+                    if let Some(dir) = t.path.as_deref().and_then(Path::parent).and_then(Path::file_name) {
+                        s = format!("{s} - {}", dir.to_string_lossy());
+                    }
+                }
+                if t.dirty() {
+                    s.push_str(" ●");
+                }
+                s
+            })
+            .collect();
+        let mut activate = None;
+        let mut close: Vec<usize> = Vec::new();
+        let mut close_others = None;
+        let mut close_right = None;
+        let mut new_tab = false;
+        egui::TopBottomPanel::top("tabs").frame(tab_frame(ctx)).show(ctx, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // The action buttons keep their space; the tabs scroll in what is left.
+                self.action_buttons(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                egui::ScrollArea::horizontal().id_salt("tab_scroll").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (i, label) in labels.iter().enumerate() {
+                            let active = i == self.active;
+                            let (r, close_clicked) = tab_button(ui, i, label, active);
+                            let r = match &self.tabs[i].path {
+                                Some(p) => r.on_hover_text(p.display().to_string()),
+                                None => r,
+                            };
+                            if active && self.session_dirty {
+                                r.scroll_to_me(None);
+                            }
+                            if close_clicked {
+                                close.push(i);
+                            } else if r.clicked() {
+                                activate = Some(i);
+                            }
+                            if r.middle_clicked() {
+                                close.push(i);
+                            }
+                            r.context_menu(|ui| {
+                                if ui.button("Close").clicked() {
+                                    close.push(i);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Close Others").clicked() {
+                                    close_others = Some(i);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Close to the Right").clicked() {
+                                    close_right = Some(i);
+                                    ui.close_menu();
+                                }
+                                if let Some(p) = &self.tabs[i].path {
+                                    if ui.button("Copy Path").clicked() {
+                                        ui.ctx().copy_text(p.display().to_string());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Copy File Name").clicked() {
+                                        ui.ctx().copy_text(file_name(p));
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(6.0);
+                        if ui.add(egui::Button::new("+").frame(false).min_size(egui::vec2(24.0, 24.0))).clicked() {
+                            new_tab = true;
+                        }
+                    });
+                });
+                });
+            });
+        });
+        if let Some(i) = activate {
+            self.activate(i);
+        }
+        if new_tab {
+            self.new_untitled();
+        }
+        // Ids stay valid while tabs are removed one by one.
+        let mut ids: Vec<u64> = close.iter().filter_map(|&i| self.tabs.get(i).map(|t| t.id)).collect();
+        if let Some(keep) = close_others {
+            let keep_id = self.tabs[keep].id;
+            ids.extend(self.tabs.iter().map(|t| t.id).filter(|&id| id != keep_id));
+        }
+        if let Some(from) = close_right {
+            ids.extend(self.tabs.iter().skip(from + 1).map(|t| t.id));
+        }
+        ids.dedup();
+        for id in ids {
+            if let Some(i) = self.index_of(id) {
+                self.request_close(i);
+                if self.dialog.is_some() {
+                    break; // finish the prompt first
+                }
+            }
+        }
+    }
+
+    fn banner_panel(&mut self, ctx: &egui::Context) {
+        let a = self.active;
+        let Some(banner) = self.tabs.get(a).and_then(|t| t.banner.clone()) else { return };
+        let mut dismiss = false;
+        let mut reload = false;
+        egui::TopBottomPanel::top("banner").frame(bar_frame(ctx)).show(ctx, |ui| {
+            ui.horizontal(|ui| match &banner {
+                Banner::Changed(m) => {
+                    ui.label(m);
+                    dismiss = ui.button("Ignore").clicked();
+                    reload = ui.button("Reload").clicked();
+                }
+                Banner::DiskChanged(m) => {
+                    ui.label(m);
+                    dismiss = ui.button("Keep my version").clicked();
+                    reload = ui.button("Reload from disk (discard my edits)").clicked();
+                    if ui.button("Save mine as…").clicked() {
+                        self.save_tab(a, true, None);
+                    }
+                }
+            });
+        });
+        if reload {
+            let t = &mut self.tabs[a];
+            if let Some(p) = t.path.clone() {
+                if p.exists() {
+                    t.view.editor.mark_saved();
+                    t.loading = Some(spawn_load(ctx, p, None));
+                } else {
+                    self.say("The file no longer exists");
+                }
+            }
+        }
+        if dismiss || reload {
+            self.tabs[a].banner = None;
+        }
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context) {
+        let a = self.active;
+        egui::TopBottomPanel::bottom("status").frame(bar_frame(ctx)).show(ctx, |ui| {
+            if ctx.screen_rect().width() < 820.0 {
+                // Narrow window: the zoom control gets its own row above the info line.
+                let w = ui.available_width();
+                ui.allocate_ui_with_layout(egui::vec2(w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| self.zoom_controls(ui));
+                ui.horizontal_wrapped(|ui| self.status_info(ui, a));
+            } else {
+                ui.horizontal(|ui| {
+                    // Right side first so the info text on the left can use the remaining width:
+                    // "−  ──●──  +  100%", like the zoom control in Word.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.zoom_controls(ui);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.status_info(ui, a));
+                    });
+                });
+            }
+        });
+    }
+
+    /// "−  ──●──  +  100%"; `ui` lays out right to left.
+    fn zoom_controls(&mut self, ui: &mut egui::Ui) {
+        let r = ui.add(egui::Label::new(format!("{}%", self.zoom)).sense(egui::Sense::click()));
+        if r.on_hover_text("Click to reset to 100%").clicked() {
+            self.zoom = zoom::DEFAULT;
+        }
+        if ui.small_button("+").clicked() {
+            self.zoom = zoom::zoom_in(self.zoom);
+        }
+        ui.spacing_mut().slider_width = 110.0;
+        let mut t = zoom::to_slider(self.zoom);
+        if ui.add(egui::Slider::new(&mut t, 0.0..=1.0).show_value(false).trailing_fill(false)).changed() {
+            self.zoom = zoom::from_slider(t);
+        }
+        if ui.small_button("−").clicked() {
+            self.zoom = zoom::zoom_out(self.zoom);
+        }
+    }
+
+    fn status_info(&mut self, ui: &mut egui::Ui, a: usize) {
+        {
+            {
+                let Some(t) = self.tabs.get(a) else { return };
+                let e = &t.view.editor;
+                let head = e.sel.head;
+                let m = &e.doc.meta;
+                let (sa, sb) = e.sel.range();
+                let sel = if let Some(c) = e.column {
+                    let ((r1, r2), (lo, hi)) = (c.rows(), c.cols());
+                    format!("Box {} rows x {} cols | ", r2 - r1 + 1, hi - lo)
+                } else if sa < sb {
+                    let (l1, l2) = e.selected_lines();
+                    format!("Sel {} ch, {} lines | ", sb - sa, l2 - l1 + 1)
+                } else {
+                    String::new()
+                };
+                ui.label(format!(
+                    "{sel}Ln {}, Col {} | {} lines | {}{}{} | {}{}{}{}",
+                    e.line_of(head) + 1,
+                    e.column_of(head) + 1,
+                    e.line_count(),
+                    m.encoding.name(),
+                    // Plain UTF-8 stands alone; only a surprising source (guessed, tagged, forced) is named.
+                    match m.origin {
+                        EncodingOrigin::Guessed | EncodingOrigin::Tag | EncodingOrigin::Override | EncodingOrigin::Utf16Pattern => format!(" ({:?})", m.origin),
+                        _ => String::new(),
+                    },
+                    if m.bom == Bom::None { "" } else { " BOM" },
+                    m.eol,
+                    if m.mixed_eol { " (mixed)" } else { "" },
+                    if e.is_dirty() { " | modified" } else { "" },
+                    self.message.as_ref().map_or(String::new(), |s| format!(" | {s}"))
+                ));
+                let lang = self.tabs[a].view.syntax.language().map_or("Plain Text", |i| crate::core::highlight::LANGS[i].name);
+                ui.label(lang);
+                let problems = self.tabs[a].lint.as_ref().map_or(0, |l| l.diags.len());
+                if problems > 0 {
+                    let txt = format!("{problems} problem{}", if problems == 1 { "" } else { "s" });
+                    if ui.add(egui::Button::new(txt).frame(false)).on_hover_text("Markdown problems: click to show or hide the list (F8: next problem)").clicked() {
+                        self.problems_open = !self.problems_open;
+                    }
+                }
+                let ovr = self.tabs[a].view.editor.overwrite;
+                if self.tabs[a].view.column_mode {
+                    ui.label("COL");
+                }
+                if ui.add(egui::Button::new(if ovr { "OVR" } else { "INS" }).frame(false)).on_hover_text("Insert / Overwrite (Insert key)").clicked() {
+                    self.tabs[a].view.editor.overwrite = !ovr;
+                }
+            }
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let Some(mut ui_state) = self.settings_ui.take() else { return };
+        let mut open = true;
+        let mut open_file: Option<PathBuf> = None;
+        let mut reload = false;
+        let mut reset = false;
+        egui::Window::new("Settings").open(&mut open).collapsible(false).default_size([640.0, 420.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Search");
+                ui.add(egui::TextEdit::singleline(&mut ui_state.filter).desired_width(220.0).hint_text("filter settings"));
+            });
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_min_width(110.0);
+                    for (i, name) in ["Files", "View", "Advanced"].iter().enumerate() {
+                        if ui.selectable_label(ui_state.section == i, *name).clicked() {
+                            ui_state.section = i;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.set_min_width(440.0);
+                    let f = ui_state.filter.to_lowercase();
+                    let show = |name: &str| f.is_empty() || name.to_lowercase().contains(&f);
+                    let filtering = !f.is_empty();
+                    let s = &mut self.settings;
+                    if (ui_state.section == 0 || filtering) && ["default encoding", "file watching", "single instance", "hot exit", "restore session", "backup delay", "backup interval"].iter().any(|n| show(n)) {
+                        ui.heading("Files");
+                        if show("default encoding") {
+                            ui.horizontal(|ui| {
+                                ui.label("Default encoding");
+                                egui::ComboBox::from_id_salt("enc").selected_text(s.default_encoding.clone()).show_ui(ui, |ui| {
+                                    for (label, name, _) in ENCODINGS {
+                                        if ui.selectable_label(s.default_encoding == *name, *label).clicked() {
+                                            s.default_encoding = (*name).to_owned();
+                                        }
+                                    }
+                                });
+                                ui.label(egui::RichText::new("for files that cannot be detected; applies after restart").weak().small());
+                            });
+                        }
+                        if show("file watching") {
+                            ui.horizontal(|ui| {
+                                ui.label("When a file changes on disk");
+                                for (k, l) in [("ask", "Ask"), ("auto", "Reload if unmodified"), ("off", "Ignore")] {
+                                    ui.radio_value(&mut s.file_watch, k.to_owned(), l);
+                                }
+                            });
+                        }
+                        if show("single instance") {
+                            ui.checkbox(&mut s.single_instance, "One window: a second start opens its files in the running window");
+                            ui.label(egui::RichText::new("applies after restart; --new-instance opens a separate window").weak().small());
+                        }
+                        if show("hot exit") {
+                            ui.checkbox(&mut s.ask_on_close, "Ask to save changes before closing");
+                        }
+                        if show("restore session") {
+                            ui.checkbox(&mut s.restore_session, "Restore tabs at start");
+                        }
+                        if show("backup delay") {
+                            ui.horizontal(|ui| {
+                                ui.label("Backup delay after the last edit");
+                                ui.add(egui::DragValue::new(&mut s.backup_delay_ms).range(500..=600_000).suffix(" ms"));
+                            });
+                        }
+                        if show("backup interval") {
+                            ui.horizontal(|ui| {
+                                ui.label("Backup at least every");
+                                ui.add(egui::DragValue::new(&mut s.backup_max_interval_s).range(2..=3600).suffix(" s"));
+                            });
+                        }
+                        ui.add_space(8.0);
+                    }
+                    if (ui_state.section == 1 || filtering) && ["theme", "line numbers", "word wrap", "folding", "indent guides", "brackets", "markdown lint", "syntax highlighting", "whitespace", "line breaks", "current line", "occurrences", "long line", "window title", "zoom"].iter().any(|n| show(n)) {
+                        ui.heading("View");
+                        if show("theme") {
+                            ui.horizontal(|ui| {
+                                ui.label("Theme");
+                                let shown = match s.theme.as_str() {
+                                    "system" => "System".to_owned(),
+                                    "light" => "Light".to_owned(),
+                                    "dark" => "Dark".to_owned(),
+                                    other => other.to_owned(),
+                                };
+                                egui::ComboBox::from_id_salt("theme").selected_text(shown).show_ui(ui, |ui| {
+                                    for (k, l) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
+                                        if ui.selectable_label(s.theme == k, l).clicked() {
+                                            s.theme = k.to_owned();
+                                        }
+                                    }
+                                    for t in &self.user_themes {
+                                        if ui.selectable_label(s.theme == t.name, &t.name).clicked() {
+                                            s.theme = t.name.clone();
+                                        }
+                                    }
+                                });
+                                if ui.button("Reload themes").clicked() {
+                                    reload = true;
+                                }
+                            });
+                            for w in &self.theme_warnings {
+                                ui.label(egui::RichText::new(w).small().color(ui.visuals().warn_fg_color));
+                            }
+                        }
+                        if show("line numbers") {
+                            ui.checkbox(&mut self.line_numbers, "Show line numbers");
+                        }
+                        if show("word wrap") {
+                            ui.checkbox(&mut s.word_wrap, "Word wrap (off while column mode is on)");
+                        }
+                        if show("syntax highlighting") {
+                            ui.checkbox(&mut s.highlight_syntax, "Syntax highlighting");
+                        }
+                        if show("folding") {
+                            ui.checkbox(&mut s.folding, "Folding (fold margin, collapse blocks)");
+                        }
+                        if show("markdown lint") {
+                            ui.checkbox(&mut s.markdown_lint, "Markdown lint (squiggles and problems list)");
+                        }
+                        if show("indent guides") {
+                            ui.checkbox(&mut s.indent_guides, "Indent guides");
+                        }
+                        if show("brackets") {
+                            ui.checkbox(&mut s.match_braces, "Highlight matching brackets");
+                        }
+                        if show("whitespace") {
+                            ui.checkbox(&mut s.show_whitespace, "Show whitespace and tabs");
+                        }
+                        if show("line breaks") {
+                            ui.checkbox(&mut s.show_eol, "Show line breaks (CR, LF, CRLF)");
+                        }
+                        if show("current line") {
+                            ui.checkbox(&mut s.highlight_current_line, "Highlight current line");
+                        }
+                        if show("occurrences") {
+                            ui.checkbox(&mut s.mark_occurrences, "Mark other occurrences of the selection or word");
+                        }
+                        if show("long line") {
+                            ui.horizontal(|ui| {
+                                ui.label("Long line marker at column");
+                                ui.add(egui::DragValue::new(&mut s.long_line_column).range(0..=4096).custom_formatter(|n, _| if n == 0.0 { "off".into() } else { format!("{n}") }));
+                            });
+                        }
+                        if show("window title") {
+                            ui.horizontal(|ui| {
+                                ui.label("Window title");
+                                for (k, l) in [("name", "File name"), ("name_folder", "File name and folder"), ("full_path", "Full path")] {
+                                    ui.radio_value(&mut s.title_format, k.to_owned(), l);
+                                }
+                            });
+                        }
+                        if show("zoom") {
+                            ui.horizontal(|ui| {
+                                ui.label("Text zoom");
+                                let mut z = self.zoom;
+                                if ui.add(egui::DragValue::new(&mut z).range(10..=500).suffix(" %")).changed() {
+                                    self.zoom = z;
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                    }
+                    if (ui_state.section == 2 || filtering) && ["settings file", "themes", "reset"].iter().any(|n| show(n)) {
+                        ui.heading("Advanced");
+                        if show("settings file") && ui.button("Open settings file").clicked() {
+                            open_file = Some(self.paths.config_file());
+                        }
+                        if show("themes") && ui.button("Open theme example").on_hover_text("Copy it to a .toml file in the themes folder, then use Reload themes").clicked() {
+                            open_file = Some(self.paths.dir.join("themes").join("example.toml.txt"));
+                        }
+                        if show("reset") && ui.button("Reset all settings").clicked() {
+                            reset = true;
+                        }
+                        ui.label(egui::RichText::new(self.paths.config_file().display().to_string()).weak().small());
+                    }
+                });
+            });
+        });
+        if reset {
+            let d = Settings::default();
+            self.zoom = d.zoom;
+            self.line_numbers = d.line_numbers;
+            self.settings = Settings { window_w: self.settings.window_w, window_h: self.settings.window_h, window_maximized: self.settings.window_maximized, ..d };
+        }
+        self.settings = std::mem::take(&mut self.settings).sanitized();
+        if reload {
+            self.reload_themes();
+        }
+        if let Some(p) = open_file {
+            self.open_paths(ctx, vec![p]);
+        }
+        if open {
+            self.settings_ui = Some(ui_state);
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let Some(d) = &self.dialog else { return };
+        enum Act {
+            None,
+            Save,
+            Discard,
+            Cancel,
+        }
+        let mut act = Act::None;
+        match d {
+            Dialog::CloseTab(id) => {
+                let name = self.index_of(*id).map(|i| self.tabs[i].name()).unwrap_or_default();
+                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label(format!("Save changes to {name}?"));
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            act = Act::Save;
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            act = Act::Discard;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                let id = *id;
+                match act {
+                    Act::Save => {
+                        if let Some(i) = self.index_of(id) {
+                            if self.save_tab(i, false, None) {
+                                self.close_tab(i);
+                            }
+                        }
+                        self.dialog = None;
+                    }
+                    Act::Discard => {
+                        if let Some(i) = self.index_of(id) {
+                            self.close_tab(i);
+                        }
+                        self.dialog = None;
+                    }
+                    Act::Cancel => self.dialog = None,
+                    Act::None => {}
+                }
+            }
+            Dialog::GotoLine { text, error, fresh } => {
+                let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
+                let lines = self.tabs.get(self.active).map_or(1, |t| t.view.editor.line_count());
+                let current = self.tabs.get(self.active).map_or(1, |t| t.view.editor.line_of(t.view.editor.sel.head) + 1);
+                egui::Window::new("Go to Line").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label(format!("Line number, or line:column (1 to {lines}, now {current})"));
+                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
+                    if fresh {
+                        r.request_focus();
+                    }
+                    if let Some(e) = &error {
+                        ui.colored_label(egui::Color32::from_rgb(220, 90, 90), e);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Go").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                            act = Act::Save;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                match act {
+                    Act::Save => {
+                        let mut parts = text.trim().splitn(2, ':');
+                        let line = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
+                        let col = match parts.next() {
+                            Some(c) => c.trim().parse::<usize>().ok(),
+                            None => Some(1),
+                        };
+                        match (line, col) {
+                            (Some(l), Some(c)) if l >= 1 && l <= lines && c >= 1 => {
+                                if let Some(t) = self.tabs.get_mut(self.active) {
+                                    t.view.editor.goto_line(l, c);
+                                    t.view.follow_caret = true;
+                                    t.view.want_focus = true;
+                                }
+                                self.dialog = None;
+                            }
+                            _ => self.dialog = Some(Dialog::GotoLine { text, error: Some(format!("Enter a line from 1 to {lines}, optionally :column")), fresh: false }),
+                        }
+                    }
+                    Act::Cancel => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    _ => self.dialog = Some(Dialog::GotoLine { text, error, fresh: false }),
+                }
+            }
+            Dialog::ModifyLines { prefix, append, fresh } => {
+                let (mut prefix, mut append, fresh) = (prefix.clone(), append.clone(), *fresh);
+                let preview: Vec<String> = self.tabs.get(self.active).map_or_else(Vec::new, |t| {
+                    let e = &t.view.editor;
+                    let (l1, l2) = e.selected_lines();
+                    let lines: Vec<String> = (l1..=l2.min(l1 + 2)).map(|l| e.doc.rope.slice(e.line_start(l)..e.line_end(l)).to_string()).collect();
+                    crate::core::textops::modify_lines(&lines, l1 + 1, &prefix, &append)
+                });
+                egui::Window::new("Modify Lines").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label("Text added at the start and end of every selected line.");
+                    ui.label("Placeholders: $(I) $(0I) count from 0, $(N) $(0N) count from 1, $(L) $(0L) line number (0 = zero padded). Only the first one in each field is used.");
+                    ui.horizontal(|ui| {
+                        ui.label("Start:");
+                        let r = ui.add(egui::TextEdit::singleline(&mut prefix).desired_width(260.0));
+                        if fresh {
+                            r.request_focus();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("End:  ");
+                        ui.add(egui::TextEdit::singleline(&mut append).desired_width(260.0));
+                    });
+                    ui.separator();
+                    ui.label("Preview:");
+                    for l in &preview {
+                        ui.monospace(l);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                            act = Act::Save;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                match act {
+                    Act::Save => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.editor.modify_lines(&prefix, &append);
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    Act::Cancel => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    _ => self.dialog = Some(Dialog::ModifyLines { prefix, append, fresh: false }),
+                }
+            }
+            Dialog::Align { mode } => {
+                let mut mode = *mode;
+                egui::Window::new("Align Lines").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    for (m, label) in [
+                        (AlignMode::Left, "Left"),
+                        (AlignMode::Right, "Right"),
+                        (AlignMode::Center, "Center"),
+                        (AlignMode::Justify, "Justify"),
+                        (AlignMode::JustifyParagraph, "Justify paragraphs (last line stays short)"),
+                    ] {
+                        ui.radio_value(&mut mode, m, label);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                            act = Act::Save;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                match act {
+                    Act::Save => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.editor.align_lines(mode);
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    Act::Cancel => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    _ => self.dialog = Some(Dialog::Align { mode }),
+                }
+            }
+            Dialog::Wrap { text, error, fresh } => {
+                let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
+                egui::Window::new("Wrap to Column").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label("Hard-wrap the selected lines so none is longer than this many characters:");
+                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0));
+                    if fresh {
+                        r.request_focus();
+                    }
+                    if let Some(e) = &error {
+                        ui.colored_label(egui::Color32::from_rgb(220, 90, 90), e);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                            act = Act::Save;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                match act {
+                    Act::Save => match text.trim().parse::<usize>() {
+                        Ok(n) if (2..=10_000).contains(&n) => {
+                            if let Some(t) = self.tabs.get_mut(self.active) {
+                                t.view.editor.wrap_to_column(n);
+                                t.view.want_focus = true;
+                            }
+                            self.dialog = None;
+                        }
+                        _ => self.dialog = Some(Dialog::Wrap { text, error: Some("Enter a number from 2 to 10000".into()), fresh: false }),
+                    },
+                    Act::Cancel => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    _ => self.dialog = Some(Dialog::Wrap { text, error, fresh: false }),
+                }
+            }
+            Dialog::EncloseWith { before, after, fresh } => {
+                let (mut before, mut after, fresh) = (before.clone(), after.clone(), *fresh);
+                egui::Window::new("Enclose Selection").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Before:");
+                        let r = ui.add(egui::TextEdit::singleline(&mut before).desired_width(200.0));
+                        if fresh {
+                            r.request_focus();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("After: ");
+                        ui.add(egui::TextEdit::singleline(&mut after).desired_width(200.0));
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                            act = Act::Save;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                match act {
+                    Act::Save => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.editor.enclose_selection(&before, &after);
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    Act::Cancel => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    _ => self.dialog = Some(Dialog::EncloseWith { before, after, fresh: false }),
+                }
+            }
+            Dialog::InsertTag { text, fresh } => {
+                let (mut text, fresh) = (text.clone(), *fresh);
+                egui::Window::new("Insert Tag").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label("Tag name and attributes, e.g.  a href=\"x\"  (the closing tag is added):");
+                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0));
+                    if fresh {
+                        r.request_focus();
+                    }
+                    let pair = crate::core::textops::tag_pair(&text);
+                    ui.label(pair.as_ref().map_or_else(String::new, |(o, c)| format!("{o} … {c}")));
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                            act = Act::Save;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                match act {
+                    Act::Save => {
+                        if let (Some(t), Some((open, close))) = (self.tabs.get_mut(self.active), crate::core::textops::tag_pair(&text)) {
+                            t.view.editor.enclose_selection(&open, &close);
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    Act::Cancel => {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.want_focus = true;
+                        }
+                        self.dialog = None;
+                    }
+                    _ => self.dialog = Some(Dialog::InsertTag { text, fresh: false }),
+                }
+            }
+            Dialog::Exit(reason) => {
+                let reason = reason.clone();
+                let dirty: Vec<String> = self.tabs.iter().filter(|t| t.dirty()).map(Tab::name).collect();
+                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    if reason.is_empty() {
+                        ui.label("Save changes before closing?");
+                    } else {
+                        ui.label(format!("Cannot keep unsaved work for the next start ({reason})."));
+                    }
+                    ui.label(format!("Unsaved: {}", dirty.join(", ")));
+                    ui.horizontal(|ui| {
+                        if ui.button("Save all").clicked() {
+                            act = Act::Save;
+                        }
+                        if ui.button("Don't save").clicked() {
+                            act = Act::Discard;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = Act::Cancel;
+                        }
+                    });
+                });
+                match act {
+                    Act::Save => {
+                        let mut ok = true;
+                        for i in 0..self.tabs.len() {
+                            if self.tabs[i].dirty() && !self.save_tab(i, false, None) {
+                                ok = false;
+                            }
+                        }
+                        self.dialog = None;
+                        if ok {
+                            self.force_exit = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    Act::Discard => {
+                        self.dialog = None;
+                        self.force_exit = true;
+                        self.discard_unsaved();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Act::Cancel => self.dialog = None,
+                    Act::None => {}
+                }
+            }
+        }
+    }
+}
+
+/// Clears the "backup running" flag even if the writer thread panics.
+struct ResetOnDrop(Arc<AtomicBool>);
+
+impl Drop for ResetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl eframe::App for App {
+    /// Every frame runs under `catch_unwind`: a bug in one frame is logged, unsaved work is
+    /// backed up at once, and the window keeps running. Three panics within ten seconds
+    /// mean the state is unusable, so the window closes (the backups make that safe).
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.update_inner(ctx)));
+        if result.is_err() {
+            let now = Instant::now();
+            self.panics.retain(|t| now.duration_since(*t) < Duration::from_secs(10));
+            self.panics.push(now);
+            let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.persist(false, true))).is_ok_and(|r| r.is_ok());
+            crate::applog::error(&format!("internal error caught in frame (unsaved work backed up: {saved}); see PANIC entry above"));
+            self.message = Some(format!("Internal error (logged to {}). Unsaved work was backed up.", self.paths.log_file().display()));
+            if self.panics.len() >= 3 {
+                crate::applog::error("repeated internal errors: closing the window");
+                self.force_exit = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+impl App {
+    fn update_inner(&mut self, ctx: &egui::Context) {
+        self.frames += 1;
+        if self.crash_test && self.frames == 30 {
+            panic!("crash test requested by NOTEPADPVE_CRASH_TEST");
+        }
+        // Window close: ask about changed documents (or keep them silently, `ask_on_close` off).
+        if ctx.input(|i| i.viewport().close_requested()) && !self.force_exit {
+            let any_dirty = self.tabs.iter().any(Tab::dirty);
+            let blocker = self.hot_exit_blocker().filter(|_| any_dirty);
+            let result = match blocker {
+                Some(why) => Err(why),
+                None => self.persist(true, true).map_err(|e| format!("backup failed: {e}")),
+            };
+            match result {
+                Err(why) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.dialog = Some(Dialog::Exit(why));
+                }
+                Ok(()) => {
+                    self.save_settings_if_changed();
+                    crate::applog::info("session end (clean exit)");
+                }
+            }
+        }
+
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !dropped.is_empty() {
+            self.open_paths(ctx, dropped);
+        }
+
+        if !self.wait_ids.is_empty() {
+            let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+            self.wait_ids.retain(|w| ids.contains(w));
+            if self.wait_ids.is_empty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        self.poll_instance(ctx);
+        self.handle_shortcuts(ctx);
+        self.handle_zoom(ctx);
+        self.handle_search_shortcuts(ctx);
+        self.poll_loads(ctx);
+        self.poll_follow(ctx);
+        self.poll_watch(ctx);
+        self.tick_backups();
+        if self.last_settings_check.elapsed() >= Duration::from_secs(1) {
+            self.last_settings_check = Instant::now();
+            self.save_settings_if_changed();
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+
+        self.update_theme(ctx);
+        self.window_state = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect.map_or(self.window_state.0, |r| r.width()), v.inner_rect.map_or(self.window_state.1, |r| r.height()), v.maximized.unwrap_or(false))
+        });
+        self.tab_strip(ctx);
+        self.menu_bar(ctx);
+        self.format_bar(ctx);
+        self.banner_panel(ctx);
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            self.find.show(ctx, &mut t.view, bar_frame(ctx));
+        }
+        self.status_bar(ctx);
+        self.problems_panel(ctx);
+
+        let a = self.active.min(self.tabs.len() - 1);
+        let mode = self.preview_mode(ctx);
+        if mode == "split" {
+            let half = ctx.available_rect().width() * 0.5;
+            egui::SidePanel::right("md_preview").resizable(true).default_width(half).width_range(200.0..=(half * 1.6).max(201.0)).frame(egui::Frame::none().fill(self.editor_bg)).show(ctx, |ui| self.show_preview(ui, a, true));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(self.editor_bg)).show(ctx, |ui| {
+            let t = &mut self.tabs[a];
+            if let (Some(l), true) = (&t.loading, t.view.editor.is_empty()) {
+                let done = l.progress.load(Ordering::Relaxed);
+                let frac = if l.total == 0 { 0.0 } else { done as f32 / l.total as f32 };
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.4);
+                    ui.label(format!("Loading {} … {} / {} MB", t.name(), done >> 20, l.total >> 20));
+                    ui.add(egui::ProgressBar::new(frac).desired_width(320.0));
+                });
+            } else {
+                t.view.zoom_pct = self.zoom;
+                t.view.line_numbers = self.line_numbers;
+                t.view.highlight = self.settings.highlight_syntax;
+                t.view.wrap = self.settings.word_wrap;
+                t.view.opts = ViewOptions {
+                    whitespace: self.settings.show_whitespace,
+                    eol: self.settings.show_eol,
+                    current_line: self.settings.highlight_current_line,
+                    long_line: self.settings.long_line_column as usize,
+                    occurrences: self.settings.mark_occurrences,
+                    indent_guides: self.settings.indent_guides,
+                    match_braces: self.settings.match_braces,
+                    folding: self.settings.folding,
+                };
+                t.view.colors = self.view_colors;
+                if !t.view.lang_manual {
+                    let name = t.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                    let first: String = t.view.editor.doc.rope.line(0).chars().take(200).collect();
+                    t.view.syntax.set_language(crate::core::highlight::detect(name.as_deref(), &first));
+                }
+                if mode == "preview" {
+                    self.show_preview(ui, a, false);
+                } else {
+                    ui.push_id(t.id, |ui| t.view.show(ui));
+                    for c in std::mem::take(&mut t.view.copied) {
+                        push_clip(&mut self.clip_history, c);
+                    }
+                }
+            }
+        });
+
+        self.dialogs(ctx);
+        self.settings_window(ctx);
+        self.palette_ui(ctx);
+        self.shortcuts_window(ctx);
+        self.about_window(ctx);
+        self.refresh_lint(ctx);
+
+        let title = self.window_title();
+        if title != self.shown_title {
+            self.shown_title.clone_from(&title);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+}
+
+/// Panel frame for menu, tab strip and status bar: flat and tight like classic Win32 bars.
+/// One flat tab with a thin line after it: the name and a close cross, both centred. The cross
+/// shows on the active tab and under the pointer; it lies on top of the tab and takes its own
+/// clicks. Returns the tab and whether closing was asked for.
+fn tab_button(ui: &mut egui::Ui, i: usize, label: &str, active: bool) -> (egui::Response, bool) {
+    use egui::{pos2, vec2, Rect, Sense, Stroke};
+    const LEFT: f32 = 14.0;
+    const GAP: f32 = 8.0;
+    const CROSS: f32 = 20.0;
+    const RIGHT: f32 = 8.0;
+    const HEIGHT: f32 = 34.0;
+    let color = if active { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), egui::TextStyle::Button.resolve(ui.style()), color);
+    let size = vec2(LEFT + galley.size().x + GAP + CROSS + RIGHT, HEIGHT.max(galley.size().y + 12.0));
+    let (rect, tab) = ui.allocate_exact_size(size, Sense::click());
+    let cross = Rect::from_center_size(pos2(rect.right() - RIGHT - CROSS / 2.0, rect.center().y), vec2(CROSS, CROSS));
+    let x = ui.interact(cross, ui.id().with(("tab_close", i)), Sense::click());
+    if active {
+        ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+    }
+    ui.painter().vline(rect.right() - 0.5, rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
+    ui.painter().galley(pos2(rect.left() + LEFT, rect.center().y - galley.size().y / 2.0), galley, color);
+    if active || tab.hovered() || x.hovered() {
+        if x.hovered() {
+            ui.painter().rect_filled(cross, 4.0, ui.visuals().text_color().gamma_multiply(0.18));
+        }
+        let stroke = Stroke::new(1.3_f32, ui.visuals().strong_text_color());
+        let (c, h) = (cross.center(), 4.5);
+        ui.painter().line_segment([c + vec2(-h, -h), c + vec2(h, h)], stroke);
+        ui.painter().line_segment([c + vec2(-h, h), c + vec2(h, -h)], stroke);
+    }
+    let close = x.clicked() || x.middle_clicked();
+    x.on_hover_text("Close tab");
+    (tab, close)
+}
+
+fn push_clip(h: &mut Vec<String>, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    h.retain(|x| *x != text);
+    h.insert(0, text);
+    h.truncate(20);
+}
+
+fn bar_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(8.0, 3.0))
+}
+
+/// Tab row: tabs sit directly on the bar, like Windows 11 Notepad.
+fn tab_frame(ctx: &egui::Context) -> egui::Frame {
+    // Darker than the menu below, so the active tab (in the menu's colour) stands out.
+    let v = &ctx.style().visuals;
+    let shade = if v.dark_mode { 0.35 } else { 0.07 };
+    egui::Frame::none().fill(v.panel_fill.lerp_to_gamma(egui::Color32::BLACK, shade)).inner_margin(egui::Margin { left: 0.0, right: 6.0, top: 0.0, bottom: 0.0 })
+}
+
+fn menu_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: 8.0, right: 6.0, top: 2.0, bottom: 2.0 })
+}
+
+/// Menu entry with a dimmed, right-aligned shortcut (Windows 11 style).
+fn mi<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
+    egui::Button::new(label).shortcut_text(shortcut)
+}
+
+const ICON_FAMILY: &str = "icons";
+
+/// Flat icon button from Segoe Fluent Icons (text fallback when the font is missing).
+fn icon_button(ui: &mut egui::Ui, glyph: char, fallback: &str, tip: &str, enabled: bool, selected: bool) -> bool {
+    let has_icons = ui.fonts(|f| f.families().contains(&egui::FontFamily::Name(ICON_FAMILY.into())));
+    let text = if has_icons {
+        egui::RichText::new(glyph.to_string()).family(egui::FontFamily::Name(ICON_FAMILY.into())).size(16.0)
+    } else {
+        egui::RichText::new(fallback)
+    };
+    let b = egui::Button::new(text).frame(false).selected(selected).min_size(egui::vec2(34.0, 28.0));
+    ui.add_enabled(enabled, b).on_hover_text(tip).clicked()
+}
+
+/// Only the embedded font: tests (and the fallback) need nothing from the system.
+pub(crate) fn embedded_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::empty();
+    fonts.font_data.insert("hack".into(), egui::FontData::from_static(include_bytes!("../../assets/fonts/Hack-Regular.ttf")));
+    fonts.families.insert(egui::FontFamily::Proportional, vec!["hack".into()]);
+    fonts.families.insert(egui::FontFamily::Monospace, vec!["hack".into()]);
+    fonts
+}
+
+/// A context with fonts, ready for headless frames in tests.
+#[cfg(test)]
+pub(crate) fn test_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(embedded_fonts());
+    let _ = ctx.run(egui::RawInput::default(), |_| {});
+    ctx
+}
+
+/// Fonts: Segoe UI for interface text (what Windows apps use) when present, the small embedded
+/// Hack for code and as the fallback, and the system emoji/symbol fonts for missing glyphs.
+/// (egui's bundled emoji and Ubuntu fonts are not built in: they cost 1.1 MB.)
+pub(crate) fn install_system_font(ctx: &egui::Context) {
+    use egui::FontFamily::{Monospace, Proportional};
+    let mut fonts = embedded_fonts();
+    let mut prop: Vec<String> = Vec::new();
+    for file in ["SegoeIcons.ttf", "segmdl2.ttf"] {
+        if let Ok(b) = std::fs::read(format!(r"C:\Windows\Fonts\{file}")) {
+            fonts.font_data.insert("icons".into(), egui::FontData::from_owned(b));
+            fonts.families.insert(egui::FontFamily::Name(ICON_FAMILY.into()), vec!["icons".into()]);
+            break;
+        }
+    }
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(bytes));
+        prop.push("segoe".into());
+    }
+    let mut fallback: Vec<String> = Vec::new();
+    for (key, file) in [("emoji", "seguiemj.ttf"), ("symbols", "seguisym.ttf")] {
+        if let Ok(b) = std::fs::read(format!(r"C:\Windows\Fonts\{file}")) {
+            fonts.font_data.insert(key.into(), egui::FontData::from_owned(b));
+            fallback.push(key.into());
+        }
+    }
+    prop.push("hack".into());
+    prop.extend(fallback.iter().cloned());
+    let mut mono = vec!["hack".to_owned()];
+    mono.extend(fallback);
+    fonts.families.insert(Proportional, prop);
+    fonts.families.insert(Monospace, mono);
+    ctx.set_fonts(fonts);
+}
+
+/// Windows 11 look as in the new Notepad: 14 px Segoe UI, 32 px bar rows, 4 px control corners.
+/// The editor font is separate and zoomable.
+fn apply_style(ctx: &egui::Context) {
+    use egui::{FontFamily, FontId, Margin, Rounding, TextStyle};
+    install_system_font(ctx);
+    ctx.all_styles_mut(|style| {
+        style.text_styles = [
+            (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(14.0, FontFamily::Monospace)),
+        ]
+        .into();
+        let sp = &mut style.spacing;
+        sp.item_spacing = egui::vec2(8.0, 4.0);
+        sp.button_padding = egui::vec2(12.0, 7.0);
+        sp.menu_width = 230.0;
+        sp.interact_size = egui::vec2(24.0, 28.0);
+        sp.menu_margin = Margin::symmetric(4.0, 4.0);
+        sp.window_margin = Margin::same(12.0);
+        let v = &mut style.visuals;
+        v.window_rounding = Rounding::same(8.0);
+        v.menu_rounding = Rounding::same(8.0);
+        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.rounding = Rounding::same(4.0);
+        }
+        // Menu-bar buttons look flat until hovered.
+        v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    });
+}
+
+/// The app icon for the window and taskbar (128 x 128 RGBA, drawn from `assets/icon/notepadpve.svg`).
+pub(crate) fn window_icon() -> egui::IconData {
+    egui::IconData { rgba: include_bytes!("../../assets/icon/notepadpve-128.rgba").to_vec(), width: 128, height: 128 }
+}
+
+pub fn run(opts: Options) -> eframe::Result<()> {
+    let (w, h) = if opts.settings.window_w >= 320.0 { (opts.settings.window_w, opts.settings.window_h) } else { (900.0, 600.0) };
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_icon(window_icon()).with_inner_size([w, h]).with_min_inner_size([320.0, 200.0]).with_maximized(opts.settings.window_maximized),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "notepadpve",
+        native,
+        Box::new(move |cc| {
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            apply_style(&cc.egui_ctx);
+            Ok(Box::new(App::new(&cc.egui_ctx, opts)))
+        }),
+    )
+}
