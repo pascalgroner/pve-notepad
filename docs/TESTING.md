@@ -52,6 +52,8 @@ window manager, real hardware).
 | EDT-10 | `core::editor` column tests; `ui::editor_view` column tests; app `edt8_edt10_vew4_*` | B: Alt+drag |
 | EDT-11 | `core::editor` goto; app `edt9_edt11_*` | |
 | EDT-12 | `core::editor` newline, matching brace, word delete | |
+| EDT-13 | `core::textclean`; app `edt13_*` | B |
+| EDT-14 | `core::sqltools`; app `edt14_*` | B: delimiter dialog |
 | SRC-1 | `ui::find_panel`; app `src1_*` | E |
 | SRC-2 | `core::search` | E |
 | SRC-3 | `core::search`, `ui::find_panel`; app `src3_*` | |
@@ -87,6 +89,7 @@ window manager, real hardware).
 | APP-5 | `core::settings`; app `app5_*`, `tab6_*` | G: each setting |
 | APP-6 | app `app6_*` | |
 | APP-7 | app `app7_upd_*` | G: third-party notices, link |
+| APP-8 | app `app8_*`, `vew8_app1_*`; `tests/installer.rs` | D: menu, bar and dialect switch |
 | APP-8 | | G: icons |
 | APP-9 | `tests/installer.rs` (file types, defaults) | G: install, update and uninstall with the options; right-click and double-click; PATH; newer-version prompt |
 | UPD | `core::update`; app `app7_upd_*` | G: real download |

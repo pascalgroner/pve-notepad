@@ -12,6 +12,7 @@ use encoding_rs::Encoding;
 
 mod about;
 mod markdown;
+mod tools;
 mod palette;
 #[cfg(test)]
 mod tests;
@@ -93,6 +94,8 @@ struct Tab {
     untitled: u32,
     view: EditorView,
     preview: crate::ui::preview::Preview,
+    /// SQL dialect chosen in the status bar; by the file ending when `None`.
+    dialect: Option<crate::core::sqltools::Dialect>,
     /// Source line and preview line last brought together.
     synced_line: usize,
     preview_top: usize,
@@ -147,6 +150,8 @@ enum Dialog {
     EncloseWith { before: String, after: String, fresh: bool },
     InsertTag { text: String, fresh: bool },
     Wrap { text: String, error: Option<String>, fresh: bool },
+    /// Delimiter (and table name) asked before lines are split into columns.
+    SqlRows { delim: char, table: Option<String>, error: Option<String>, fresh: bool },
 }
 
 /// Asks for an image file, starting in the given folder; `None` when cancelled.
@@ -254,6 +259,7 @@ impl Tab {
             untitled,
             view: EditorView::new(editor),
             preview: Default::default(),
+            dialect: None,
             synced_line: 0,
             preview_top: 0,
             loading: None,
@@ -1624,6 +1630,7 @@ impl App {
                             }
                         }
                     });
+                    ui.menu_button("Clean Up Text", |ui| self.clean_menu(ui));
                     ui.separator();
                     if ui.add(mi("Toggle Line Comment", "Ctrl+Q")).clicked() {
                         ui.close_menu();
@@ -1790,7 +1797,13 @@ impl App {
                         }
                     });
                 });
-                ui.menu_button("Markdown", |ui| self.markdown_menu(ui));
+                // Tool menus follow the language of the tab.
+                if self.active_is_markdown() {
+                    ui.menu_button("Markdown", |ui| self.markdown_menu(ui));
+                }
+                if self.active_is_sql() {
+                    ui.menu_button("SQL", |ui| self.sql_menu(ui));
+                }
                 ui.menu_button("Language", |ui| {
                     use crate::core::highlight::LANGS;
                     ui.set_min_width(200.0);
@@ -2211,6 +2224,9 @@ impl App {
                 ));
                 let lang = self.tabs[a].view.syntax.language().map_or("Plain Text", |i| crate::core::highlight::LANGS[i].name);
                 ui.label(lang);
+                if self.active_is_sql() {
+                    self.dialect_switch(ui, a);
+                }
                 let problems = self.tabs[a].lint.as_ref().map_or(0, |l| l.diags.len());
                 if problems > 0 {
                     let txt = format!("{problems} problem{}", if problems == 1 { "" } else { "s" });
@@ -2615,6 +2631,10 @@ impl App {
                     _ => self.dialog = Some(Dialog::Align { mode }),
                 }
             }
+            Dialog::SqlRows { delim, table, error, fresh } => {
+                let (delim, table, error, fresh) = (*delim, table.clone(), error.clone(), *fresh);
+                self.sql_rows_dialog(ctx, delim, table, error, fresh);
+            }
             Dialog::Wrap { text, error, fresh } => {
                 let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
                 egui::Window::new("Wrap to Column").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -2872,6 +2892,7 @@ impl App {
         self.tab_strip(ctx);
         self.menu_bar(ctx);
         self.format_bar(ctx);
+        self.sql_bar(ctx);
         self.banner_panel(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             self.find.show(ctx, &mut t.view, bar_frame(ctx));

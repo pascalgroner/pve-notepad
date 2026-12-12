@@ -52,6 +52,9 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 - **EDT-11 Go to line.** Ctrl+G, line or `line:col`.
 - **EDT-12 Auto indent and brackets.** New lines copy the previous indent; matching brackets are highlighted; Ctrl+Backspace/Delete delete words (a selection is deleted instead).
 
+- **EDT-13 Text clean-up.** For all file types, on the selected lines or all lines, one undo step: Trim Lines (both ends, visible and invisible), Normalise Spaces (every kind of space to a normal one, zero-width characters removed, tabs kept, joiners inside emoji kept), Normalise Apostrophes and Quotes, Normalise Dashes and Underscores (a dash never becomes an underscore), Remove Invisible Characters, Typographic Characters to Plain. In SQL the backtick stays and a converted apostrophe inside a string is doubled.
+- **EDT-14 SQL tools.** Quoted list, number list, values for `IN` (brackets only), list on one line, back to plain lines, insert rows `('a','b'),` and `INSERT` statements from a header line. `'` is doubled (and `\` for MySQL and MariaDB); commas are not escaped; a column is unquoted only if all its values are plain numbers without a leading zero; `NULL` stays. Splitting asks for comma, semicolon or tab. T-SQL statements hold at most 1000 rows; Oracle gets one statement per row. Decisions and open tasks: [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md).
+
 ## 5. Search (SRC)
 
 - **SRC-1 Find panel.** Ctrl+F (find) and Ctrl+H (replace) open a docked panel; Esc closes it and returns to the text. Field history of 16 entries; selection (up to 500 characters, first line) prefills.
@@ -116,7 +119,8 @@ Code blocks, indented code and code spans are never scanned.
 
 ## 8. Application shell (APP)
 
-- **APP-1 Menus.** File, Edit, Lines, Bookmarks, Manipulation, Formatting, Sort, Column, Markdown, Language, Encoding, View, Help. Each topic has its own recognisably named menu; right-aligned shortcuts; the File menu starts with the command palette and ends with About and Exit.
+- **APP-1 Menus.** File, Edit, Lines, Bookmarks, Manipulation, Formatting, Sort, Column, Markdown or SQL (by file type), Language, Encoding, View, Help. Each topic has its own recognisably named menu; right-aligned shortcuts; the File menu starts with the command palette and ends with About and Exit.
+- **APP-8 Tools by file type.** The Markdown menu and formatting bar show for Markdown tabs, the SQL menu and action bar for SQL tabs (`.sql`, `.ddl`, `.dml`, `.tsql`, `.pgsql`, `.psql`, `.pks`, `.pkb`, `.pls`, `.plsql`, `.mysql`, `.mariadb`). The status bar of an SQL tab names the dialect and switches it (T-SQL, PostgreSQL, Oracle, MySQL, MariaDB, SQLite, ANSI SQL); the file ending sets the first choice.
 - **APP-2 Action bar.** Icons in the tab row: Save, Undo, Redo, Find, Follow, Column, history; same actions as the menus.
 - **APP-3 Command palette.** Ctrl+Shift+P: fuzzy search over every command with its shortcut; includes Markdown, languages, encodings and themes.
 - **APP-4 Shortcut overview.** F1: every command with its key, grouped, with a filter.
@@ -186,6 +190,4 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | R-12 | Export to HTML and PDF, printing | |
 | R-13 | EditorConfig, spell check, snippets, symbol outline | |
 | R-14 | Translations; screen-reader support; plug-in API | |
-| R-15 | Tool menu and action bar chosen by the tab's language (Markdown, SQL, later others) | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |
-| R-16 | SQL tools: value lists, `IN` lists, insert rows, dialect conversion | same document |
-| R-17 | Text clean-up: trim lines, normalise spaces, apostrophes and dashes | same document |
+| R-15 | SQL script conversion between dialects and further SQL, text, JSON, XML and CSV tools | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |

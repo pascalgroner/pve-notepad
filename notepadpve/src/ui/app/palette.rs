@@ -184,6 +184,14 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
         let md = x.md;
         add(v, "Markdown", &format!("Markdown: {}", x.label), super::markdown::keys_static(i), move |a, c| a.md_action(md, c));
     }
+    for (cmd, label, _) in super::tools::SQL_COMMANDS {
+        let cmd = *cmd;
+        add(v, "SQL", &format!("SQL: {label}"), "", move |a, c| a.sql_action(cmd, c));
+    }
+    for (op, label) in super::tools::CLEAN_COMMANDS {
+        let op = *op;
+        add(v, "Manipulation", label, "", move |a, c| a.clean_action(op, c));
+    }
     add(v, "Manipulation", "Toggle Line Comment", "Ctrl+Q", |a, _| a.comment_action(false));
     add(v, "Manipulation", "Toggle Block Comment", "", |a, _| a.comment_action(true));
     add(v, "Manipulation", "Enclose Selection With…", "Alt+Q", |a, _| a.dialog = Some(Dialog::EncloseWith { before: String::new(), after: String::new(), fresh: true }));

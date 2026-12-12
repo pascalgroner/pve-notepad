@@ -600,9 +600,11 @@ fn vew6_vew7_theme_setting_and_window_title() {
 fn vew8_app1_narrow_windows_collapse_the_menu() {
     let mut h = Harness::new();
     let wide = h.screen();
-    for menu in ["File", "Edit", "Lines", "Bookmarks", "Manipulation", "Formatting", "Sort", "Column", "Markdown", "Language", "Encoding", "View", "Help"] {
+    for menu in ["File", "Edit", "Lines", "Bookmarks", "Manipulation", "Formatting", "Sort", "Column", "Language", "Encoding", "View", "Help"] {
         assert!(wide.lines().any(|l| l == menu), "menu {menu} is missing");
     }
+    // Tool menus appear only for their file type.
+    assert!(!wide.lines().any(|l| l == "Markdown" || l == "SQL"), "{wide}");
     h.size = egui::vec2(500.0, 500.0);
     let narrow = h.screen();
     assert!(narrow.lines().any(|l| l == "\u{2630}") && !narrow.lines().any(|l| l == "Manipulation"), "{narrow}");
@@ -955,4 +957,64 @@ fn app7_upd_about_shows_the_product_facts() {
     }
     let build = include_str!("../../../../BUILD").trim();
     assert_eq!(about::VERSION, format!("0.9.{build}"), "version is 0.9.<build>");
+}
+
+#[test]
+fn app8_menu_bar_and_dialect_follow_the_file_type() {
+    let mut h = Harness::with_files(&[("q.sql", b"Abc\nEfg\n")]);
+    let s = h.screen();
+    for part in ["SQL", "IN ( )", "Rows", "T-SQL"] {
+        assert!(s.lines().any(|l| l == part), "{part} is missing:\n{s}");
+    }
+    assert!(!s.lines().any(|l| l == "Markdown"));
+    let h2 = Harness::with_files(&[("p.pkb", b"x")]);
+    assert_eq!(h2.app.dialect(h2.app.active), crate::core::sqltools::Dialect::Oracle);
+    let mut h3 = Harness::with_files(&[("n.md", b"# x")]);
+    let s = h3.screen();
+    assert!(s.lines().any(|l| l == "Markdown") && !s.lines().any(|l| l == "SQL" || l == "T-SQL"), "{s}");
+}
+
+#[test]
+fn edt14_lists_replace_the_lines_in_one_step() {
+    use super::tools::Sql;
+    let mut h = Harness::with_files(&[("q.sql", b"Abc\nO'Brien\n")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Quoted, &ctx);
+    assert_eq!(h.text(), "'Abc',\n'O''Brien'\n");
+    h.app.sql_action(Sql::Plain, &ctx);
+    assert_eq!(h.text(), "Abc\nO'Brien\n");
+    h.app.sql_action(Sql::Brackets, &ctx);
+    assert_eq!(h.text(), "(\n'Abc',\n'O''Brien'\n)\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "Abc\nO'Brien\n");
+    h.app.sql_action(Sql::Numbers, &ctx);
+    assert!(h.message().contains("Not a plain number"), "{}", h.message());
+}
+
+#[test]
+fn edt14_insert_rows_asks_for_the_delimiter() {
+    use super::tools::Sql;
+    let mut h = Harness::with_files(&[("q.sql", b"Abc,cde\nXyz,g4d")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Rows, &ctx);
+    let s = h.screen();
+    assert!(s.contains("Split columns at:") && s.contains("('Abc','cde'),"), "{s}");
+    assert_eq!(h.text(), "Abc,cde\nXyz,g4d", "nothing changes before OK");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "('Abc','cde'),\n('Xyz','g4d')");
+}
+
+#[test]
+fn edt13_clean_up_works_on_any_file_and_on_the_selection() {
+    use crate::core::textclean::Clean;
+    let mut h = Harness::with_files(&[("a.txt", "  one \u{00A0}\n  two\u{200B}\n".as_bytes())]);
+    let ctx = h.ctx.clone();
+    h.app.tabs[0].view.editor.select_range(0, 3);
+    h.app.clean_action(Clean::Trim, &ctx);
+    assert_eq!(h.text(), "one\n  two\u{200B}\n");
+    h.app.tabs[0].view.editor.unselect();
+    h.app.clean_action(Clean::Trim, &ctx);
+    assert_eq!(h.text(), "one\ntwo\n");
+    h.app.clean_action(Clean::Trim, &ctx);
+    assert_eq!(h.message(), "Nothing to change here");
 }

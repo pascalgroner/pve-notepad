@@ -13,6 +13,7 @@ and first-class Markdown. Free and open source (MIT).
 - **Never lose work.** Changed documents are asked about before closing; unsaved tabs survive a crash or shutdown and come back at the next start (or, as a setting, every exit, without asking).
 - **Fast.** Virtualised view on a rope buffer: a 100 MB file opens in about a second and scrolls smoothly; idle CPU is near zero.
 - **Markdown at its best.** Formatting bar, shortcuts, smart lists and tables, reference links, footnotes, lint with quick fixes, live preview beside the source.
+- **SQL and clean-up.** Turn lines into quoted lists, `IN` values or `INSERT` rows for seven dialects; trim lines and normalise spaces, quotes and dashes in any file.
 - **Power tools.** Column mode, sort, align, wrap, modify lines, regex search and replace, bookmarks, folding, 30 languages with highlighting, log file colouring, command palette.
 - **Portable.** Settings, log and backups sit next to the program when its folder is writable.
 
