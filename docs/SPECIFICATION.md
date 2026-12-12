@@ -186,3 +186,6 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | R-12 | Export to HTML and PDF, printing | |
 | R-13 | EditorConfig, spell check, snippets, symbol outline | |
 | R-14 | Translations; screen-reader support; plug-in API | |
+| R-15 | Tool menu and action bar chosen by the tab's language (Markdown, SQL, later others) | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |
+| R-16 | SQL tools: value lists, `IN` lists, insert rows, dialect conversion | same document |
+| R-17 | Text clean-up: trim lines, normalise spaces, apostrophes and dashes | same document |
