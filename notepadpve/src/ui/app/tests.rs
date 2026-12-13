@@ -1179,7 +1179,7 @@ fn fil11_a_file_that_fails_to_open_leaves_the_recent_files() {
         options.open(&locked).unwrap()
     };
     #[cfg(unix)]
-    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
     if cfg!(unix) && options.open(&locked).is_ok() {
         return; // run as root: the file cannot be locked away
     }
