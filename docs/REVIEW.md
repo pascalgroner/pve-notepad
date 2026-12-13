@@ -11,23 +11,23 @@ Result: one crash (fixed), no remote attack surface, a few hardening gaps for sh
 pipeline, and some Quick Open details. The program has no network access except the update check (`curl`, https
 only, 64 KB, 4 s) and the single-instance port on 127.0.0.1 with a random token.
 
-## Fixed in this review
+## Fixed
 
 | Id | Finding | Fix |
 | --- | --- | --- |
 | FIX-1 | SQL conversion crashed when a quoted name (`"name` or `[name`) was not closed and ended in a non-ASCII character: the closing quote was cut as one byte. Found by the randomized test (107 crashing inputs). | One helper strips the quotes safely; the test runs in every build. |
+| FIX-2 | Quick Open checked recent files and favourites on the UI thread, so an offline share froze the window. | Checked in the background, one thread per drive or share; gone files are marked "not found". A typed folder path is looked up once per change, not every frame. |
+| FIX-3 | With "Text in files", `error:404` searched only `error`. | The line suffix is read in name search only. |
+| FIX-4 | On Linux and macOS the program's own files had the default rights. | Backups folder `0700`; backups, session, settings, instance file and log `0600`. A copy of a restricted document is also private while it is written. |
+| FIX-5 | Saving used a fixed temporary file name and followed a link of that name. | `create_new` with a random name, retried on a clash. |
+| FIX-6 | Every release job had write rights, actions were pinned by tag, the release build used the shared cache. | Write rights for the release job only, `contents: read` elsewhere and in CI, actions pinned to commits, no cache in release builds. |
 
 ## Fix tasks
 
-Priority: **P1** before the next release, **P2** in the next round, **P3** when the area is touched.
+All P1 tasks (FIX-2 to FIX-6) were fixed in 0.9.60. Priority: **P1** before the next release, **P2** in the next round, **P3** when the area is touched.
 
 | Id | Prio | Area | Finding | Fix |
 | --- | --- | --- | --- | --- |
-| FIX-2 | P1 | Quick Open | Opening the panel checks every recent file and favourite folder on the UI thread. An offline network share can freeze the window for many seconds. | Check in the background; show the items at once and grey them when the check fails. |
-| FIX-3 | P1 | Quick Open | With "Text in files", a search like `error:404` searches only `error`: the `:number` line suffix is cut off. | Read the line suffix only in name search. |
-| FIX-4 | P1 | Security | On Linux and macOS the backups of unsaved documents, the session, the settings and the instance file (with its token) are created with the default rights; on shared computers other users may read them. | Folder `0700`, files `0600` (Unix only). |
-| FIX-5 | P1 | Security | Saving writes a temporary file with a fixed name (`.name.<pid>.tmp`) and follows an existing link of that name. In a folder others can write, a prepared link can redirect the write. | Create the temporary file with `create_new` and a random part; retry on a clash. |
-| FIX-6 | P1 | Release | The release workflow gives write rights to every job, including the build jobs that compile third-party code; actions are pinned by tag, not by commit; the release build uses the shared build cache. | Write rights only for the release job, `contents: read` elsewhere and in CI; pin actions to commit hashes; no cache in release builds. |
 | FIX-7 | P2 | Security | The single-instance port reads up to 256 MB before it checks the token, with one thread per connection. A local program can make the window use a lot of memory. | Read the first line with a small limit and check the token first; limit open connections. |
 | FIX-8 | P2 | Security | `curl` is started by name. If a `curl.exe` is placed beside a portable copy or early in `PATH`, it could run instead. | Use the system path (`%SystemRoot%\System32\curl.exe`, `/usr/bin/curl`). |
 | FIX-9 | P2 | Security | The instance token comes from the hash seed of the standard library. It is random per process but not meant as a secret. | Take 16 bytes from the operating system (`BCryptGenRandom`, `/dev/urandom`), no new dependency. |
@@ -57,3 +57,5 @@ Priority: **P1** before the next release, **P2** in the next round, **P3** when 
 - File associations: fixed registry commands, the program path quoted.
 - Panics: the few `unwrap` calls outside tests are guarded; a panic in a frame is logged and the app goes on.
 - Secrets: none in the repository; no telemetry.
+
+Pinned actions do not update by themselves: raise the commit hashes in the workflows now and then.

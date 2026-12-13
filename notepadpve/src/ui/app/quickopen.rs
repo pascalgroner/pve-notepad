@@ -3,7 +3,7 @@
 //! shows what it is doing and can be stopped. The system's Open dialog stays on Ctrl+O.
 
 use super::*;
-use crate::core::filesearch::{Hit, Query, Search, MAX_FILES};
+use crate::core::filesearch::{check_paths, Hit, Query, Search, MAX_FILES};
 use crate::core::settings::{push_recent, MAX_FAVORITES, MAX_RECENT};
 
 /// Results shown at most (the search keeps more).
@@ -23,10 +23,13 @@ pub struct QuickOpen {
     sel: usize,
     scroll: bool,
     pub(super) changed: Instant,
-    /// Recent files that still exist, and favourites that exist (checked once when opened,
-    /// so a slow network folder does not slow every frame).
+    /// Recent files (all of them, listed at once).
     recent: Vec<PathBuf>,
-    favorites_ok: Vec<bool>,
+    /// Recent files and favourites that turned out to be gone; asked in the background.
+    pub(super) missing: Vec<PathBuf>,
+    checks: std::sync::mpsc::Receiver<(PathBuf, bool)>,
+    /// The last typed path looked up on disk (once per change, not once per frame).
+    looked_up: String,
     /// The user stopped the search (Esc or Stop).
     stopped: bool,
 }
@@ -110,11 +113,13 @@ fn same_path(a: &str, b: &Path) -> bool {
 }
 
 impl App {
-    pub(super) fn open_quick(&mut self) {
+    pub(super) fn open_quick(&mut self, ctx: &egui::Context) {
         let active = self.tabs.get(self.active).and_then(|t| t.path.as_deref()).and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
         let folder = active.or_else(|| self.settings.recent_folders.first().map(PathBuf::from)).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-        let recent = self.settings.recent_files.iter().map(PathBuf::from).filter(|p| p.is_file()).collect();
-        let favorites_ok = self.settings.favorite_folders.iter().map(|f| Path::new(f).is_dir()).collect();
+        let recent: Vec<PathBuf> = self.settings.recent_files.iter().map(PathBuf::from).collect();
+        let to_check = recent.iter().map(|p| (p.clone(), false)).chain(self.settings.favorite_folders.iter().map(|f| (PathBuf::from(f), true))).collect();
+        let c = ctx.clone();
+        let checks = check_paths(to_check, move || c.request_repaint());
         let mut q = QuickOpen {
             query: String::new(),
             folder,
@@ -126,7 +131,9 @@ impl App {
             scroll: true,
             changed: Instant::now(),
             recent,
-            favorites_ok,
+            missing: Vec::new(),
+            checks,
+            looked_up: String::new(),
             stopped: false,
         };
         q.changed -= DEBOUNCE; // the first listing starts at once
@@ -215,17 +222,9 @@ impl App {
         match list.iter().position(|f| same_path(f, folder)) {
             Some(i) => {
                 list.remove(i);
-                if let Some(q) = &mut self.quick {
-                    q.favorites_ok.remove(i);
-                }
             }
             None if list.len() >= MAX_FAVORITES => self.say(format!("At most {MAX_FAVORITES} favourite folders")),
-            None => {
-                list.push(folder.to_string_lossy().into_owned());
-                if let Some(q) = &mut self.quick {
-                    q.favorites_ok.push(true);
-                }
-            }
+            None => list.push(folder.to_string_lossy().into_owned()),
         }
     }
 
@@ -235,17 +234,26 @@ impl App {
         let recent_folders = self.settings.recent_folders.clone();
         let is_favorite = |p: &Path| favorites.iter().any(|f| same_path(f, p));
 
+        for (path, there) in q.checks.try_iter() {
+            if !there {
+                q.missing.push(path);
+            }
+        }
+
         // Typed folders: "D:\work\" or "..\" switch the folder.
-        if looks_like_path(&q.query) && q.query.ends_with(['/', '\\']) || q.query == ".." {
+        if q.query != q.looked_up && (looks_like_path(&q.query) && q.query.ends_with(['/', '\\']) || q.query == "..") {
+            q.looked_up.clone_from(&q.query);
             let target = normalize(&q.folder, &q.query);
             if target.is_dir() {
                 q.folder = target;
                 q.query.clear();
+                q.looked_up.clear();
                 q.changed = Instant::now() - DEBOUNCE;
             }
         }
-        let (name_part, line) = split_line(q.query.trim());
-        let (name_part, line) = (name_part.to_owned(), line);
+        // A `:12` suffix means a line only when searching names; in a text search it is text.
+        let (name_part, line) = if q.contents { (q.query.trim(), None) } else { split_line(q.query.trim()) };
+        let name_part = name_part.to_owned();
 
         // (Re)start the search when the question changed and typing paused.
         let wanted = Query { folder: q.folder.clone(), text: if looks_like_path(&name_part) { String::new() } else { name_part.clone() }, subfolders: q.subfolders, contents: q.contents };
@@ -347,6 +355,10 @@ impl App {
             let typed = looks_like_path(&name_part).then(|| normalize(&q.folder, &name_part)).filter(|p| p.is_file());
             open = match (typed, rows.get(q.sel)) {
                 (Some(p), _) => Some((p, line, stay)),
+                (None, Some(Row::Recent(p))) if q.missing.contains(p) => {
+                    self.say(format!("{}: file not found", p.display()));
+                    None
+                }
                 (None, Some(Row::Recent(p))) => Some((p.clone(), line, stay)),
                 (None, Some(Row::Hit(i))) => Some((q.hits[*i].path.clone(), q.hits[*i].line.map(|l| l + 1).or(line), stay)),
                 (None, None) => None,
@@ -414,7 +426,7 @@ impl App {
                         let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                         paint_star(ui.painter(), rect.center(), 6.0, true, STAR_ON);
                         for (n, f) in favorites.iter().enumerate() {
-                            let ok = q.favorites_ok.get(n).copied().unwrap_or(true);
+                            let ok = !q.missing.iter().any(|m| same_path(f, m));
                             let here = same_path(f, &q.folder);
                             let label = folder_label(Path::new(f));
                             let key = if n < 9 { format!("  (Alt+{})", n + 1) } else { String::new() };
@@ -469,11 +481,13 @@ impl App {
                         } else if resp.hovered() {
                             ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
                         }
+                        let gone = is_recent && q.missing.contains(&path);
+                        let detail = if gone { format!("not found · {detail}") } else { detail };
                         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                         let font = egui::TextStyle::Body.resolve(ui.style());
                         let small = egui::TextStyle::Small.resolve(ui.style());
-                        let color = ui.visuals().text_color();
                         let weak = ui.visuals().weak_text_color();
+                        let color = if gone { weak } else { ui.visuals().text_color() };
                         let g = ui.painter().layout_no_wrap(name, font, color);
                         let name_w = g.size().x;
                         ui.painter().galley(rect.left_center() + egui::vec2(6.0, -g.size().y / 2.0), g, color);
@@ -493,9 +507,11 @@ impl App {
                         let tip = if fav { "Remove the containing folder from the favourites" } else { "Add the containing folder to the favourites" };
                         if s.on_hover_text(tip).clicked() {
                             star = Some(dir);
+                        } else if resp.clicked() && gone {
+                            self.say(format!("{}: file not found", path.display()));
                         } else if resp.clicked() {
-                            let line = if let Row::Hit(i) = item { q.hits[*i].line.map(|l| l + 1) } else { None };
-                            open = Some((path.clone(), line.or(split_line(q.query.trim()).1), false));
+                            let found = if let Row::Hit(i) = item { q.hits[*i].line.map(|l| l + 1) } else { None };
+                            open = Some((path.clone(), found.or(line), false));
                         }
                     }
                 });

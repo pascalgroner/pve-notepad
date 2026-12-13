@@ -65,7 +65,7 @@ them.
 
 | Step | Content | Requests |
 | --- | --- | --- |
-| 1. Hardening | P1 fixes of the review: Quick Open without freezes on offline shares, `:number` in text search, file rights on Linux and macOS, safe temporary files, release workflow rights and pinning. | FIX-2 to FIX-6 |
+| 1. Hardening (done in 0.9.60) | P1 fixes of the review: Quick Open without freezes on offline shares, `:number` in text search, file rights on Linux and macOS, safe temporary files, release workflow rights and pinning. | FIX-2 to FIX-6 |
 | 2. Hardening II | P2 fixes: instance port limits and token, `curl` path, Quick Open partial paths and `~`, recent list after loading, follow mode in chunks. | FIX-7 to FIX-12 |
 | 3. Tabs | Reopen closed tab, drag to reorder, pinned tabs, overflow list. | R-3 |
 | 4. Find in files | Find in all open tabs; replace in files, building on the Quick Open text search (regular expressions, whole words, preview before replacing). | R-7, R-16 |

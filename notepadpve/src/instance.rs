@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::Target;
+use crate::core::fileio::atomic_write_private;
 
 const FILE: &str = "notepadpve.instance";
 /// Largest accepted request (piped stdin text included).
@@ -59,7 +60,7 @@ impl Server {
         let port = listener.local_addr()?.port();
         let token = token();
         let lock = dir.join(FILE);
-        std::fs::write(&lock, format!("{port}\n{token}\n"))?;
+        atomic_write_private(&lock, format!("{port}\n{token}\n").as_bytes())?;
         let (tx, rx) = mpsc::channel();
         let wake = std::sync::Arc::new(wake);
         let tok = token.clone();

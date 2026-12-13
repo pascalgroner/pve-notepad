@@ -3,7 +3,7 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
-## [0.9.59] - 2026-12-13
+## [0.9.60] - 2026-12-13
 
 ### Added
 - Quick Open (Ctrl+P): find a file by name or by the text inside it, in one folder or with its subfolders; recent files first; `name:12` opens at a line.
@@ -19,9 +19,15 @@ section `## [<version>]` as the text of the GitHub release.
 
 ### Fixed
 - Converting a script with an unclosed quoted name that ends in a non-ASCII character no longer crashes. A new test sends random odd text into every text function.
+- Quick Open no longer waits for an offline network share when it opens; a text search for something like `error:404` searches all of it.
+
+### Security
+- Linux and macOS: backups of unsaved documents, session, settings, instance file and log are readable by the owner only.
+- Saving writes through a new temporary file with an unguessable name, so a prepared link cannot redirect it.
+- Releases are built with read-only repository access except for the publishing step, with actions pinned to a commit and without a build cache.
 
 ### Coming next
-1. **Hardening:** Quick Open without waiting on offline network shares, private file rights for backups on Linux and macOS, safer temporary files when saving, tighter release workflow ([review](https://github.com/pascalgroner/pve-notepad/blob/main/docs/REVIEW.md)).
+1. **More hardening:** limits for the single-instance port, fixed path to `curl`, partial paths and `~` in Quick Open, follow mode for very large logs ([review](https://github.com/pascalgroner/pve-notepad/blob/main/docs/REVIEW.md)).
 2. **Tabs:** reopen a closed tab, drag to reorder, pinned tabs.
 3. **Find in files:** search all open tabs, replace in files, regular expressions in Quick Open.
 4. **Markdown live view:** formatting shown in the editor itself.

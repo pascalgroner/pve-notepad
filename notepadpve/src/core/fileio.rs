@@ -1,7 +1,7 @@
 //! File saving: write to a temporary file next to the target, flush to disk,
 //! then replace the target. A crash or full disk never leaves a half-written file.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,27 @@ pub fn read_file(path: &Path, progress: &AtomicU64) -> io::Result<(Vec<u8>, Opti
 /// If a temporary file cannot be created beside the target (read-only folder), the
 /// error is returned and the original is untouched.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, false)
+}
+
+/// [`atomic_write`] for the program's own files (backups, session, settings, instance file):
+/// on Linux and macOS only the owner can read them.
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, true)
+}
+
+/// Create a folder of the program's own; on Linux and macOS only the owner can enter it.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let target = match fs::canonicalize(path) {
         Ok(p) => p,
         Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
@@ -36,15 +57,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     };
     let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
-    let tmp = temp_path(dir, &name.to_string_lossy());
+    let existing = fs::metadata(&target).ok();
+    // The copy of a restricted file must not be readable by more people while it is written.
+    let (tmp, mut f) = create_temp(dir, &name.to_string_lossy(), private || existing.is_some(), random)?;
 
     let result = (|| {
-        let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
         // Keep the permissions (read-only flag etc.) of an existing target.
-        if let Ok(meta) = fs::metadata(&target) {
+        if let Some(meta) = existing.filter(|_| !(private && cfg!(unix))) {
             fs::set_permissions(&tmp, meta.permissions())?;
         }
         fs::rename(&tmp, &target)
@@ -55,8 +77,34 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn temp_path(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!(".{name}.{}.tmp", std::process::id()))
+/// A new temporary file beside the target. Its name cannot be guessed and an existing file or
+/// link of that name is never opened, so nobody can redirect the write in a shared folder.
+fn create_temp(dir: &Path, name: &str, owner_only: bool, mut random: impl FnMut() -> u64) -> io::Result<(PathBuf, File)> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if owner_only {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = owner_only;
+    let short: String = name.chars().take(48).collect(); // long names stay within the limit
+    let mut tries = 0;
+    loop {
+        let tmp = dir.join(format!(".{short}.{:016x}.tmp", random()));
+        match options.open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Unpredictable enough for a file name (each call has its own randomly keyed hasher).
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 
 #[cfg(test)]
@@ -101,6 +149,44 @@ mod tests {
         let d = scratch("missing");
         let p = d.join("no_such_dir").join("a.txt");
         assert!(atomic_write(&p, b"x").is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn nfr2_temp_file_never_opens_something_already_there() {
+        let d = scratch("planted");
+        let planted = d.join(format!(".a.txt.{:016x}.tmp", 7));
+        fs::write(&planted, b"keep").unwrap();
+        let mut next = 6;
+        let (tmp, _f) = create_temp(&d, "a.txt", false, || {
+            next += 1;
+            next
+        })
+        .unwrap();
+        assert_ne!(tmp, planted);
+        assert_eq!(fs::read(&planted).unwrap(), b"keep");
+        assert!(create_temp(&d, "a.txt", false, || 7).is_err(), "gives up instead of opening it");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nfr5_own_files_are_private_and_documents_keep_their_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = scratch("rights");
+        create_private_dir(&d.join("own")).unwrap();
+        assert_eq!(mode(&d.join("own")), 0o700);
+        let own = d.join("own/session.json");
+        fs::write(&own, b"old").unwrap();
+        fs::set_permissions(&own, fs::Permissions::from_mode(0o644)).unwrap();
+        atomic_write_private(&own, b"new").unwrap();
+        assert_eq!(mode(&own), 0o600);
+        let doc = d.join("doc.txt");
+        fs::write(&doc, b"old").unwrap();
+        fs::set_permissions(&doc, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write(&doc, b"new").unwrap();
+        assert_eq!(mode(&doc), 0o640);
         fs::remove_dir_all(&d).unwrap();
     }
 }

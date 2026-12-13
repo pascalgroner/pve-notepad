@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::fileio::atomic_write;
+use super::fileio::atomic_write_private;
 
 /// Public version file read by File > About > Check new Version (updated by the release workflow).
 pub const DEFAULT_UPDATE_URL: &str = "https://raw.githubusercontent.com/pascalgroner/pve-notepad/main/version.json";
@@ -146,7 +146,7 @@ impl Settings {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(io::Error::other)?;
-        atomic_write(path, format!("{HEADER}{body}").as_bytes())
+        atomic_write_private(path, format!("{HEADER}{body}").as_bytes())
     }
 }
 

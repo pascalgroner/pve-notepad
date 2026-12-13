@@ -34,8 +34,8 @@ window manager, real hardware).
 | FIL-7 | app `fil7_*` | C: banner buttons |
 | FIL-8 | `core::follow`; app `fil8_*` | C: growing log |
 | FIL-9 | `cli` `location_suffixes`; app `fil9_*` | |
-| FIL-10 | `core::filesearch`; app `open1_*`, `ui::app::quickopen` | D: panel on a real screen, network folder |
-| FIL-11 | app `open3_*`, `open8_*` | D: Alt+1..9, greyed favourite |
+| FIL-10 | `core::filesearch`; app `open1_*`, `fil10_*`, `ui::app::quickopen` | D: panel on a real screen, network folder |
+| FIL-11 | app `open3_*`, `open8_*`, `fil11_*` | D: Alt+1..9, greyed favourite |
 | FIL-12 | `core::filesearch` (stop, unreadable folder, skipped folders); app `open3_open5_*` | D: slow network folder, Stop |
 | TAB-1 | app `tab1_tab2_*` | D: strip scrolling, tooltip |
 | TAB-2 | app `tab1_tab2_*`, `fil6_tab2_*` | D: middle click, context menu |
@@ -99,10 +99,10 @@ window manager, real hardware).
 | UPD | `core::update`; app `app7_upd_*` | G: real download |
 | CLI | `cli` unit tests; `tests/cli.rs` | Windows file-type registration |
 | NFR-1 | | H (and `examples/stage_timing`) |
-| NFR-2 | `ui::editor_view` random key storm; `tests/odd_input.rs` (random text into every core function); app `tab3_*`, `tab4_*` | D: forced panic and kill |
+| NFR-2 | `ui::editor_view` random key storm; `tests/odd_input.rs` (random text into every core function); `core::fileio` (`nfr2_temp_file_*`); app `tab3_*`, `tab4_*` | D: forced panic and kill |
 | NFR-3 | | H: release binary size |
 | NFR-4 | CI on Windows, Linux, macOS | G |
-| NFR-5 | `core::update` https-only | |
+| NFR-5 | `core::update` https-only; `core::fileio` `nfr5_*` file rights (Linux, macOS) | |
 | NFR-6 | the whole suite and clippy in CI | |
 | NFR-7 | keys of the app tests | H |
 

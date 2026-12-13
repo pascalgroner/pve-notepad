@@ -1122,6 +1122,31 @@ fn open3_open5_stars_text_search_and_stop() {
 }
 
 #[test]
+fn fil10_text_search_keeps_a_colon_number() {
+    let mut h = Harness::with_files(&[("a.log", b"error:404 not found")]);
+    h.app.settings.quick_open_contents = true;
+    h.key(Key::P, Modifiers::COMMAND);
+    h.type_text("error:404");
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.hits.len() == 1 && q.search.as_ref().is_some_and(|s| s.query.text == "error:404")));
+}
+
+#[test]
+fn fil11_gone_files_and_favourites_are_listed_and_marked() {
+    let mut h = Harness::with_files(&[("here.txt", b"x")]);
+    let gone = h.path("gone.txt").to_string_lossy().into_owned();
+    h.app.settings.recent_files.insert(0, gone);
+    h.app.settings.favorite_folders.push(h.path("no_such_folder").to_string_lossy().into_owned());
+    h.key(Key::P, Modifiers::COMMAND);
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.missing.len() == 2));
+    let s = h.screen();
+    assert!(s.contains("gone.txt") && s.contains("not found · "), "{s}");
+    // The first row is the missing file: Enter says so and leaves the panel open.
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.quick.is_some());
+    assert_eq!(h.name(), "here.txt");
+}
+
+#[test]
 fn open8_open_recent_lists_files_and_folders() {
     let mut h = Harness::with_files(&[("first.txt", b"1"), ("second.txt", b"2")]);
     assert!(h.app.settings.recent_files[0].ends_with("second.txt"), "{:?}", h.app.settings.recent_files);

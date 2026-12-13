@@ -1096,7 +1096,7 @@ impl App {
             self.open_palette();
         }
         if quick_key && self.quick.is_none() && self.palette.is_none() {
-            self.open_quick();
+            self.open_quick(ctx);
         }
         if settings_key {
             self.settings_ui.get_or_insert_with(SettingsUi::default);
@@ -1411,7 +1411,7 @@ impl App {
                     }
                     if ui.add(mi("Quick Open…", "Ctrl+P")).clicked() {
                         ui.close_menu();
-                        self.open_quick();
+                        self.open_quick(ctx);
                     }
                     ui.menu_button("Open Recent", |ui| self.recent_menu(ui, ctx));
                     if ui.add(mi("Save", "Ctrl+S")).clicked() {

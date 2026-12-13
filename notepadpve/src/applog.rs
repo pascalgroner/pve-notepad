@@ -31,7 +31,12 @@ pub fn write(level: &str, msg: &str) {
         Ok(p) => p.clone(),
         Err(e) => e.into_inner().clone(),
     };
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    // The log names files that were opened: on Linux and macOS only the owner reads it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if let Ok(mut f) = options.open(path) {
         let mut text = format!("{} {level:<5} {}\n", timestamp(), msg.trim_end());
         if text.len() > 64 * 1024 {
             text.truncate(64 * 1024);

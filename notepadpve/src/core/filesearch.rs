@@ -1,6 +1,7 @@
 //! File search for Quick Open: by name (fuzzy) or by content, in one folder or with its
 //! subfolders. It runs on its own thread, reports what it is doing, and stops when asked.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -37,6 +38,37 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
         at = found + 1;
     }
     Some(total)
+}
+
+/// A drive or share and the paths on it.
+type Drive = (Option<OsString>, Vec<(PathBuf, bool)>);
+
+/// Which of the remembered files (`false`) and folders (`true`) are still there, one answer per
+/// path. Each drive or share is asked on a thread of its own, because an unreachable one can take
+/// many seconds to answer; `wake` runs after every answer.
+pub fn check_paths(paths: Vec<(PathBuf, bool)>, wake: impl Fn() + Send + Clone + 'static) -> mpsc::Receiver<(PathBuf, bool)> {
+    let (tx, rx) = mpsc::channel();
+    let mut drives: Vec<Drive> = Vec::new();
+    for (path, folder) in paths {
+        let root = path.components().next().map(|c| c.as_os_str().to_os_string());
+        match drives.iter_mut().find(|d| d.0 == root) {
+            Some(d) => d.1.push((path, folder)),
+            None => drives.push((root, vec![(path, folder)])),
+        }
+    }
+    for (_, list) in drives {
+        let (tx, wake) = (tx.clone(), wake.clone());
+        let _ = std::thread::Builder::new().name("path-check".into()).spawn(move || {
+            for (path, folder) in list {
+                let there = if folder { path.is_dir() } else { path.is_file() };
+                if tx.send((path, there)).is_err() {
+                    break; // the panel was closed
+                }
+                wake();
+            }
+        });
+    }
+    rx
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
