@@ -3,7 +3,7 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
-## [0.9.61] - 2026-12-13
+## [0.9.62] - 2026-12-13
 
 ### Added
 - Quick Open (Ctrl+P): find a file by name or by the text inside it, in one folder or with its subfolders; recent files first; `name:12` opens at a line.
@@ -23,6 +23,7 @@ section `## [<version>]` as the text of the GitHub release.
 - A partly typed path lists the matches in that folder, and `~` is the home folder.
 - A file that fails to open does not stay in the recent files.
 - Follow mode reads a very large backlog in pieces; images in the Markdown preview load in the background.
+- The core library builds and tests without the window part again (`--no-default-features --lib`).
 
 ### Security
 - Linux and macOS: backups of unsaved documents, session, settings, instance file and log are readable by the owner only.

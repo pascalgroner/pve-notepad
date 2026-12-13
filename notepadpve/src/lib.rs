@@ -6,4 +6,5 @@ pub mod instance;
 pub mod core;
 pub mod paths;
 pub mod platform;
+#[cfg(feature = "gui")]
 pub mod ui;
