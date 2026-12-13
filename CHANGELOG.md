@@ -3,24 +3,33 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
-## [0.9.58] - 2026-12-13
+## [0.9.59] - 2026-12-13
 
 ### Added
 - Quick Open (Ctrl+P): find a file by name or by the text inside it, in one folder or with its subfolders; recent files first; `name:12` opens at a line.
 - Favourite folders with stars (on the folder or on a file's row), Alt+1..9; recent folders; File > Open Recent.
 - Searches run in the background with progress (files, folders, current folder) and can be stopped; slow network folders stay usable.
 - SQL conversion: `CROSS` / `OUTER APPLY` and `JOIN LATERAL` both ways, `PIVOT` to filtered aggregates, `FILTER` to `CASE`, JSON functions and operators, `TEXT` / `NVARCHAR(MAX)` / `json` types.
-
-## [0.9.57] - 2026-12-12
-
-### Added
-- Convert a script between T-SQL and PostgreSQL (common constructs; the rest is marked TODO), from the SQL menu and bar.
-- SQL files have their own menu and action bar: quoted and number lists, values for IN, list on one line, back to plain lines, insert rows and INSERT statements.
+- SQL files have their own menu and action bar: quoted and number lists, values for IN, list on one line, back to plain lines, insert rows and INSERT statements, and conversion between T-SQL and PostgreSQL (the rest is marked TODO).
 - SQL dialect per tab (T-SQL, PostgreSQL, Oracle, MySQL, MariaDB, SQLite, ANSI), switched in the status bar; more SQL file endings.
 - Manipulation > Clean Up Text for every file: trim lines, normalise spaces, apostrophes, quotes, dashes and underscores, remove invisible and typographic characters.
 
 ### Changed
-- The Markdown menu shows for Markdown files only.
+- The Markdown menu shows for Markdown files only; the SQL menu for SQL files only.
+
+### Fixed
+- Converting a script with an unclosed quoted name that ends in a non-ASCII character no longer crashes. A new test sends random odd text into every text function.
+
+### Coming next
+1. **Hardening:** Quick Open without waiting on offline network shares, private file rights for backups on Linux and macOS, safer temporary files when saving, tighter release workflow ([review](https://github.com/pascalgroner/pve-notepad/blob/main/docs/REVIEW.md)).
+2. **Tabs:** reopen a closed tab, drag to reorder, pinned tabs.
+3. **Find in files:** search all open tabs, replace in files, regular expressions in Quick Open.
+4. **Markdown live view:** formatting shown in the editor itself.
+5. **Markdown links and tables:** Ctrl+click on links, table size picker, hints on squiggles.
+6. **SQL conversion II:** `DATEDIFF`, variables, procedures, `UNPIVOT`, `OPENJSON`; then Oracle, MySQL, MariaDB and SQLite.
+7. **Packaging:** macOS app bundle, Linux AppImage, signed Windows installer.
+
+The full plan is in [docs/PRD.md](https://github.com/pascalgroner/pve-notepad/blob/main/docs/PRD.md), section 6.
 
 ## [0.9.54] - 2026-12-12
 

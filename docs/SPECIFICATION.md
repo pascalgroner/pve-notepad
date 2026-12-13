@@ -182,7 +182,7 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | --- | --- | --- |
 | R-1 | Regex helper: pattern library, test field, token explanation, cheat sheet, before/after preview | uses the same engine as the find panel |
 | R-2 | Advanced regex engine (look-around, back-references) as an option | feature flag already prepared |
-| R-3 | Recent files, pinned tabs, reopen closed tab, drag to reorder, tab overflow list | |
+| R-3 | Pinned tabs, reopen closed tab, drag to reorder, tab overflow list | recent files and folders are FIL-11 |
 | R-4 | Follow link (Ctrl+click) to URLs, files and definitions; convert inline link to reference link and back | |
 | R-5 | Insert-table size picker; add/remove column left; column alignment cycling | |
 | R-6 | Hover text for squiggles; lint rule configuration | |

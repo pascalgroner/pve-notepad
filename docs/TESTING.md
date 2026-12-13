@@ -99,7 +99,7 @@ window manager, real hardware).
 | UPD | `core::update`; app `app7_upd_*` | G: real download |
 | CLI | `cli` unit tests; `tests/cli.rs` | Windows file-type registration |
 | NFR-1 | | H (and `examples/stage_timing`) |
-| NFR-2 | `ui::editor_view` random key storm; app `tab3_*`, `tab4_*` | D: forced panic and kill |
+| NFR-2 | `ui::editor_view` random key storm; `tests/odd_input.rs` (random text into every core function); app `tab3_*`, `tab4_*` | D: forced panic and kill |
 | NFR-3 | | H: release binary size |
 | NFR-4 | CI on Windows, Linux, macOS | G |
 | NFR-5 | `core::update` https-only | |

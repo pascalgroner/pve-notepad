@@ -279,7 +279,7 @@ fn column_name(item: &[Tok]) -> Option<String> {
     if !dotted || sig.len().is_multiple_of(2) {
         return None;
     }
-    Some(if last.k == K::Quoted { last.s[1..last.s.len().saturating_sub(1).max(1)].to_owned() } else { last.s.clone() })
+    Some(if last.k == K::Quoted { quoted_inner(&last.s).to_owned() } else { last.s.clone() })
 }
 
 /// The columns a `SELECT a, b FROM ...` query returns, when they are all plain names.
@@ -434,9 +434,21 @@ fn part(t: &[Tok], run: &mut Run, f: fn(&[Tok], &mut Run)) -> String {
     sub.out.trim().to_owned()
 }
 
+/// The text between the quotes of `"name"` or `[name]`; an unclosed name keeps all its text.
+fn quoted_inner(quoted: &str) -> &str {
+    let mut c = quoted.chars();
+    let close = match c.next() {
+        Some('[') => ']',
+        Some(q) => q,
+        None => return quoted,
+    };
+    let rest = c.as_str();
+    rest.strip_suffix(close).unwrap_or(rest)
+}
+
 fn pg_name(quoted: &str) -> String {
     let open = quoted.starts_with('[');
-    let inner = &quoted[1..quoted.len().saturating_sub(1).max(1)];
+    let inner = quoted_inner(quoted);
     let name = if open { inner.replace("]]", "]") } else { inner.replace("\"\"", "\"") };
     // A plain name stays bare, so it matches the unquoted uses of the same name.
     if bare_name(&name) { name } else { format!("\"{}\"", name.replace('"', "\"\"")) }
@@ -969,7 +981,7 @@ fn to_tsql(t: &[Tok], run: &mut Run) {
                 run.out.push_str(&x.s);
             }
             K::Quoted => {
-                let name = x.s[1..x.s.len().saturating_sub(1).max(1)].replace("\"\"", "\"");
+                let name = quoted_inner(&x.s).replace("\"\"", "\"");
                 run.out.push_str(&format!("[{}]", name.replace(']', "]]")));
             }
             K::Word if x.is("true") => run.out.push('1'),
@@ -1155,7 +1167,7 @@ mod tests {
     #[test]
     fn other_pairs_are_refused_and_odd_input_does_not_panic() {
         assert!(convert("x", Dialect::Oracle, Dialect::Postgres).is_err());
-        for s in ["'open", "/* open", "[open", "\"", "((( ISNULL(", "SELECT TOP", "LIMIT", "::int", "a::", "$$ x", "IIF()", "GO", "PIVOT (", "FROM t PIVOT (SUM(", "a->", "->>'x'", "FILTER (WHERE", "CROSS APPLY", "JOIN LATERAL ("] {
+        for s in ["'open", "/* open", "[open", "\"", "((( ISNULL(", "SELECT TOP", "LIMIT", "::int", "a::", "$$ x", "IIF()", "GO", "PIVOT (", "FROM t PIVOT (SUM(", "a->", "->>'x'", "FILTER (WHERE", "CROSS APPLY", "JOIN LATERAL (", "\"\u{20ac}", "[\u{e4}", "SELECT [a\u{1F44D}", "PIVOT (SUM(x) FOR \"\u{e4}"] {
             let _ = convert(s, Dialect::TSql, Dialect::Postgres);
             let _ = convert(s, Dialect::Postgres, Dialect::TSql);
         }

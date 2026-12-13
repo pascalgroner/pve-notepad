@@ -46,6 +46,7 @@ Command line: `notepadpve [options] [file[:line[:col]] ...]`, `-` reads standard
 - [Building from source](docs/BUILDING.md) (platforms, GUI libraries)
 - [Releasing](docs/RELEASING.md) (version and build number, workflow, download layout)
 - [Testing](docs/TESTING.md) (automated tests, manual checklist)
+- [Review and fix list](docs/REVIEW.md) (code and security review, open fixes)
 - [AI-assisted development](docs/AI-DEVELOPMENT.md) (Claude Code setup, recommended plugins and skills)
 - [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security](SECURITY.md)
 - [Logo and brand guide](branding/BRAND-GUIDE.md)

@@ -52,28 +52,29 @@ Non-goals for 1.0: plug-ins, project/workspace management, language servers, deb
 | Editing | Undo/redo, clipboard extras (copy add, plain paste, paste history, clear), line commands, bookmarks, case conversion, comment toggling, enclose, insert tag, word completion, modify/align/wrap/sort lines, column (box) mode, block clean-up, text encode/decode helpers. |
 | Search | Find/replace panel with plain, backslash-escape and regular-expression modes, case, whole word, no-wrap, history, live match count and highlight, replace all in one undo step, find selection, go to line. |
 | View | Syntax highlighting with a 30-entry language list incl. log files, folding, indent guides, bracket matching, whitespace and line-break marks, current line, mark occurrences, long-line marker, line numbers, word wrap with hanging indent, zoom, light/dark/user themes, window title formats. |
-| SQL and text tools | Menu and action bar by file type, SQL value lists, insert rows and T-SQL/PostgreSQL conversion with a dialect per tab, text clean-up for all files. |
+| Quick Open | Ctrl+P panel: files by name or by their text, one folder or with subfolders, recent files and folders, favourite folders with stars, background search with progress and Stop. |
+| SQL and text tools | Menu and action bar by file type, SQL value lists, insert rows and T-SQL/PostgreSQL conversion (incl. APPLY, PIVOT, JSON) with a dialect per tab, text clean-up for all files. |
 | Markdown | Formatting bar with state indicator, inline/heading/block/list/table/link commands with shortcuts, smart Enter/Tab in lists and tables, table formatting, reference links and footnotes, lint MD001 to MD008 with squiggles, problems list and quick fixes. |
 | Application | Command palette, keyboard shortcut overview, settings window, narrow-window layout (hamburger menu), About with update check, app icon and branding, command-line options. |
 
-## 6. Requests for the next versions (not part of 1.0)
+## 6. Roadmap and requests for the next versions (not part of 1.0)
 
-Prioritised proposals; the numbering matches section 12 of the specification.
+The numbering of the requests matches section 12 of the specification. Order as planned on 2026-12-13; each step
+is one release, and the owner's checks (V-1 to V-4 in [REVIEW.md](REVIEW.md)) come before the step that builds on
+them.
 
-| Priority | Request |
-| --- | --- |
-| P1 | Regex helper in the find panel (pattern library, test field, explain), advanced regex engine (look-around). |
-| P1 | Recent files list and pinned files; reopen closed tab; tab drag-to-reorder and pinning; overflow tab list. |
-| P1 | Follow link (Ctrl+click), convert inline/reference link, insert-table size picker, hover text on lint squiggles. |
-| P1 | Find in all open tabs and find in files (folder search). |
-| P2 | Quick Open: rename and reorder favourites, favourites in Save As, regular expressions and replace in the text search ([QUICK-OPEN.md](QUICK-OPEN.md)). |
-| P2 | Script conversion for further dialects and further SQL, text, JSON, XML and CSV tools ([SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md)). |
-| P1 | macOS app bundle with document types, notarisation guidance, Linux desktop file and AppImage; Windows installer (MSI/MSIX) and file association UI. |
-| P2 | Rebindable shortcuts with conflict view; settings for default line ending, save policy and backup copy (`file~`). |
-| P2 | Markdown hybrid styled view (headings scaled, markers dimmed) and split preview. |
-| P2 | Multi-cursor editing, select next occurrence; split view of one file; persisted undo history. |
-| P2 | Export to HTML/PDF and printing; spell check; EditorConfig support. |
-| P3 | Tree-based folding and symbol outline; snippets; plug-in API; translations; screen-reader support (depends on the GUI toolkit). |
+| Step | Content | Requests |
+| --- | --- | --- |
+| 1. Hardening | P1 fixes of the review: Quick Open without freezes on offline shares, `:number` in text search, file rights on Linux and macOS, safe temporary files, release workflow rights and pinning. | FIX-2 to FIX-6 |
+| 2. Hardening II | P2 fixes: instance port limits and token, `curl` path, Quick Open partial paths and `~`, recent list after loading, follow mode in chunks. | FIX-7 to FIX-12 |
+| 3. Tabs | Reopen closed tab, drag to reorder, pinned tabs, overflow list. | R-3 |
+| 4. Find in files | Find in all open tabs; replace in files, building on the Quick Open text search (regular expressions, whole words, preview before replacing). | R-7, R-16 |
+| 5. Markdown live view | Headings scaled, markers dimmed, in the editor itself (after the preview check V-3). | R-10 |
+| 6. Markdown links and tables | Follow link with Ctrl+click, inline and reference links, table size picker, hover text on squiggles. | R-4, R-5, R-6 |
+| 7. SQL conversion II | `DATEDIFF`, variables and `IF`, procedures, `UNPIVOT`, `OPENJSON`; your scripts from V-2 as tests. Then the other dialects. | R-15 (SQL-19, SQL-18) |
+| 8. Packaging | macOS app bundle and notarisation guide, Linux desktop file and AppImage, signed Windows installer. | R-9 |
+| 9. Regex helper | Pattern library, test field, explanation; optional engine with look-around. | R-1, R-2 |
+| Later | Quick Open favourites order and Save As; rebindable shortcuts; multi-cursor and split view; export and printing; spell check, EditorConfig, snippets, outline; translations, screen readers, plug-ins. | R-16, R-8, R-11, R-12, R-13, R-14 |
 
 ## 7. Platforms and distribution
 
