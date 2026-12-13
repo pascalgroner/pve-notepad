@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 use encoding_rs::{Decoder, Encoding};
 
+/// Most bytes read in one poll; a log that grew far more is caught up over the next polls.
+const MAX_CHUNK: u64 = 4 << 20;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Poll {
     /// Nothing new.
@@ -47,8 +50,9 @@ impl Follower {
         }
         let mut f = File::open(&self.path)?;
         f.seek(SeekFrom::Start(self.offset))?;
-        let mut buf = Vec::with_capacity((len - self.offset).min(1 << 24) as usize);
-        f.take(len - self.offset).read_to_end(&mut buf)?;
+        let take = (len - self.offset).min(MAX_CHUNK);
+        let mut buf = Vec::with_capacity(take as usize);
+        f.take(take).read_to_end(&mut buf)?;
         self.offset += buf.len() as u64;
         let mut out = String::with_capacity(buf.len() + 4);
         let mut input = &buf[..];
@@ -115,6 +119,18 @@ mod tests {
         assert_eq!(f.poll().unwrap(), Poll::Idle);
         w.write_all(&[0, b'i', 0]).unwrap();
         assert_eq!(f.poll().unwrap(), Poll::Appended("hi".into()));
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn nfr1_much_new_text_is_read_in_chunks() {
+        let p = scratch("chunks");
+        std::fs::write(&p, vec![b'a'; MAX_CHUNK as usize + 10]).unwrap();
+        let mut f = Follower::new(&p, 0, encoding_rs::UTF_8);
+        let len = |poll: Poll| if let Poll::Appended(t) = poll { t.len() as u64 } else { 0 };
+        assert_eq!(len(f.poll().unwrap()), MAX_CHUNK);
+        assert_eq!(len(f.poll().unwrap()), 10);
+        assert_eq!(f.poll().unwrap(), Poll::Idle);
         std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 }

@@ -600,9 +600,11 @@ fn vew6_vew7_theme_setting_and_window_title() {
 fn vew8_app1_narrow_windows_collapse_the_menu() {
     let mut h = Harness::new();
     let wide = h.screen();
-    for menu in ["File", "Edit", "Lines", "Bookmarks", "Manipulation", "Formatting", "Sort", "Column", "Markdown", "Language", "Encoding", "View", "Help"] {
+    for menu in ["File", "Edit", "Lines", "Bookmarks", "Manipulation", "Formatting", "Sort", "Column", "Language", "Encoding", "View", "Help"] {
         assert!(wide.lines().any(|l| l == menu), "menu {menu} is missing");
     }
+    // Tool menus appear only for their file type.
+    assert!(!wide.lines().any(|l| l == "Markdown" || l == "SQL"), "{wide}");
     h.size = egui::vec2(500.0, 500.0);
     let narrow = h.screen();
     assert!(narrow.lines().any(|l| l == "\u{2630}") && !narrow.lines().any(|l| l == "Manipulation"), "{narrow}");
@@ -831,6 +833,12 @@ fn md8_images_are_local_only() {
     image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 0, 0, 255])).save(h.path("pic a.png")).unwrap();
     h.screen();
     h.key(Key::U, cmd_shift());
+    for _ in 0..400 {
+        if !h.screen().contains("loading…") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let s = h.screen();
     assert!(!s.contains("Image: ok"), "the local image is drawn:\n{s}");
     assert!(s.contains("Image: gone\nfile not found"), "{s}");
@@ -955,4 +963,246 @@ fn app7_upd_about_shows_the_product_facts() {
     }
     let build = include_str!("../../../../BUILD").trim();
     assert_eq!(about::VERSION, format!("0.9.{build}"), "version is 0.9.<build>");
+}
+
+#[test]
+fn app10_menu_bar_and_dialect_follow_the_file_type() {
+    let mut h = Harness::with_files(&[("q.sql", b"Abc\nEfg\n")]);
+    let s = h.screen();
+    for part in ["SQL", "IN ( )", "Rows", "T-SQL"] {
+        assert!(s.lines().any(|l| l == part), "{part} is missing:\n{s}");
+    }
+    assert!(!s.lines().any(|l| l == "Markdown"));
+    let h2 = Harness::with_files(&[("p.pkb", b"x")]);
+    assert_eq!(h2.app.dialect(h2.app.active), crate::core::sqltools::Dialect::Oracle);
+    let mut h3 = Harness::with_files(&[("n.md", b"# x")]);
+    let s = h3.screen();
+    assert!(s.lines().any(|l| l == "Markdown") && !s.lines().any(|l| l == "SQL" || l == "T-SQL"), "{s}");
+}
+
+#[test]
+fn edt14_lists_replace_the_lines_in_one_step() {
+    use super::tools::Sql;
+    let mut h = Harness::with_files(&[("q.sql", b"Abc\nO'Brien\n")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Quoted, &ctx);
+    assert_eq!(h.text(), "'Abc',\n'O''Brien'\n");
+    h.app.sql_action(Sql::Plain, &ctx);
+    assert_eq!(h.text(), "Abc\nO'Brien\n");
+    h.app.sql_action(Sql::Brackets, &ctx);
+    assert_eq!(h.text(), "(\n'Abc',\n'O''Brien'\n)\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "Abc\nO'Brien\n");
+    h.app.sql_action(Sql::Numbers, &ctx);
+    assert!(h.message().contains("Not a plain number"), "{}", h.message());
+}
+
+#[test]
+fn edt14_insert_rows_asks_for_the_delimiter() {
+    use super::tools::Sql;
+    let mut h = Harness::with_files(&[("q.sql", b"Abc,cde\nXyz,g4d")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Rows, &ctx);
+    let s = h.screen();
+    assert!(s.contains("Split columns at:") && s.contains("('Abc','cde'),"), "{s}");
+    assert_eq!(h.text(), "Abc,cde\nXyz,g4d", "nothing changes before OK");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "('Abc','cde'),\n('Xyz','g4d')");
+}
+
+#[test]
+fn edt13_clean_up_works_on_any_file_and_on_the_selection() {
+    use crate::core::textclean::Clean;
+    let mut h = Harness::with_files(&[("a.txt", "  one \u{00A0}\n  two\u{200B}\n".as_bytes())]);
+    let ctx = h.ctx.clone();
+    h.app.tabs[0].view.editor.select_range(0, 3);
+    h.app.clean_action(Clean::Trim, &ctx);
+    assert_eq!(h.text(), "one\n  two\u{200B}\n");
+    h.app.tabs[0].view.editor.unselect();
+    h.app.clean_action(Clean::Trim, &ctx);
+    assert_eq!(h.text(), "one\ntwo\n");
+    h.app.clean_action(Clean::Trim, &ctx);
+    assert_eq!(h.message(), "Nothing to change here");
+}
+
+#[test]
+fn edt15_converting_opens_the_result_in_a_new_tab() {
+    use super::tools::Sql;
+    use crate::core::sqltools::Dialect;
+    let mut h = Harness::with_files(&[("q.sql", b"SELECT TOP 3 [a] FROM dbo.t")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Convert, &ctx);
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.text(), "SELECT a FROM t LIMIT 3");
+    assert_eq!(h.app.dialect(h.app.active), Dialect::Postgres);
+    assert!(h.message().contains("PostgreSQL"), "{}", h.message());
+    h.app.sql_action(Sql::Convert, &ctx);
+    assert_eq!(h.text(), "SELECT TOP (3) a FROM t");
+    h.app.tabs[h.app.active].dialect = Some(Dialect::Oracle);
+    h.app.sql_action(Sql::Convert, &ctx);
+    assert_eq!(h.app.tabs.len(), 3, "other dialects are refused");
+}
+
+/// The star in front of the Quick Open folder path (painted, so found from the path label,
+/// the first path on screen; the recent-file rows below show paths too).
+fn folder_star(h: &mut Harness) -> egui::Pos2 {
+    fn walk(s: &egui::Shape, out: &mut Option<egui::Rect>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text().contains("pven_app_") && t.galley.text().contains(['\\', '/', '\u{2026}']) && out.is_none() => *out = Some(t.galley.rect.translate(t.pos.to_vec2())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    h.frame(Vec::new());
+    let full = h.frame(Vec::new());
+    let mut r = None;
+    full.shapes.iter().for_each(|c| walk(&c.shape, &mut r));
+    let r = r.expect("folder path label");
+    egui::pos2(r.left() - 8.0 - 9.0, r.center().y)
+}
+
+/// Run frames until `done` holds (the Quick Open search runs on a thread).
+fn wait_for(h: &mut Harness, done: impl Fn(&Harness) -> bool) {
+    for _ in 0..400 {
+        h.frame(Vec::new());
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out");
+}
+
+#[test]
+fn open1_quick_open_finds_by_name_and_opens_at_a_line() {
+    let mut h = Harness::with_files(&[("start.txt", b"x")]);
+    fs::create_dir_all(h.path("sub")).unwrap();
+    fs::write(h.path("sub/invoice_2026.sql"), "a\nb\nc\n").unwrap();
+    fs::write(h.path("notes.md"), "n").unwrap();
+    h.key(Key::P, Modifiers::COMMAND);
+    assert!(h.app.quick.is_some());
+    h.type_text("invoice:2");
+    std::thread::sleep(Duration::from_millis(200));
+    let s = h.screen();
+    assert!(s.contains("Include subfolders") && s.contains("Text in files"), "{s}");
+    // Not in this folder: the panel offers the subfolders.
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.search.as_ref().is_some_and(|s| s.done())));
+    assert!(h.screen().contains("0 files, "), "{}", h.screen());
+    h.app.quick.as_mut().unwrap().subfolders = true;
+    h.app.settings.quick_open_subfolders = true;
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| !q.hits.is_empty()));
+    h.key(Key::Enter, Modifiers::NONE);
+    h.settle();
+    assert!(h.app.quick.is_none());
+    assert_eq!(h.name(), "invoice_2026.sql");
+    assert_eq!(h.app.tabs[h.app.active].view.editor.line_of(h.head()), 1, "opened at line 2");
+    assert!(h.app.settings.recent_files[0].ends_with("invoice_2026.sql"));
+    assert!(h.app.settings.recent_folders[0].ends_with("sub"));
+}
+
+#[test]
+fn open3_open5_stars_text_search_and_stop() {
+    let mut h = Harness::with_files(&[("a.txt", b"one\nthe needle here\n")]);
+    fs::write(h.path("b.log"), "no\nNEEDLE again").unwrap();
+    h.key(Key::P, Modifiers::COMMAND);
+    // The star on the folder line adds the folder; the chip row then shows it.
+    let star = folder_star(&mut h);
+    click(&mut h, star);
+    assert_eq!(h.app.settings.favorite_folders.len(), 1);
+    let chip = h.dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(h.screen().lines().any(|l| l == chip), "the favourite shows as a chip");
+    {
+        let q = h.app.quick.as_mut().unwrap();
+        q.contents = true;
+        q.query = "needle".into();
+        q.changed -= super::quickopen::DEBOUNCE_FOR_TESTS;
+    }
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.hits.len() == 2 && q.search.as_ref().is_some_and(|s| s.done())));
+    assert!(h.screen().contains("2 matches"));
+    // Esc closes when nothing runs; the second star click removes the favourite.
+    let star = folder_star(&mut h);
+    click(&mut h, star);
+    assert!(h.app.settings.favorite_folders.is_empty());
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.quick.is_none());
+}
+
+#[test]
+fn fil10_text_search_keeps_a_colon_number() {
+    let mut h = Harness::with_files(&[("a.log", b"error:404 not found")]);
+    h.app.settings.quick_open_contents = true;
+    h.key(Key::P, Modifiers::COMMAND);
+    h.type_text("error:404");
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.hits.len() == 1 && q.search.as_ref().is_some_and(|s| s.query.text == "error:404")));
+}
+
+#[test]
+fn fil11_gone_files_and_favourites_are_listed_and_marked() {
+    let mut h = Harness::with_files(&[("here.txt", b"x")]);
+    let gone = h.path("gone.txt").to_string_lossy().into_owned();
+    h.app.settings.recent_files.insert(0, gone);
+    h.app.settings.favorite_folders.push(h.path("no_such_folder").to_string_lossy().into_owned());
+    h.key(Key::P, Modifiers::COMMAND);
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.missing.len() == 2));
+    let s = h.screen();
+    assert!(s.contains("gone.txt") && s.contains("not found · "), "{s}");
+    // The first row is the missing file: Enter says so and leaves the panel open.
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.quick.is_some());
+    assert_eq!(h.name(), "here.txt");
+}
+
+#[test]
+fn fil10_a_partly_typed_path_lists_that_folder() {
+    let mut h = Harness::with_files(&[("start.txt", b"x")]);
+    fs::create_dir_all(h.path("reports")).unwrap();
+    fs::write(h.path("reports/inventory.csv"), "a").unwrap();
+    fs::write(h.path("reports/other.csv"), "a").unwrap();
+    h.key(Key::P, Modifiers::COMMAND);
+    h.type_text("reports/inv");
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.search.as_ref().is_some_and(|s| s.query.text == "inv" && s.done()) && q.hits.len() == 1));
+    h.key(Key::Enter, Modifiers::NONE);
+    h.settle();
+    assert_eq!(h.name(), "inventory.csv");
+}
+
+#[test]
+fn fil11_a_file_that_fails_to_open_leaves_the_recent_files() {
+    let mut h = Harness::with_files(&[("start.txt", b"x")]);
+    let locked = h.path("locked.txt");
+    fs::write(&locked, "secret").unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    let _hold = {
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        options.open(&locked).unwrap()
+    };
+    #[cfg(unix)]
+    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    if cfg!(unix) && options.open(&locked).is_ok() {
+        return; // run as root: the file cannot be locked away
+    }
+    let ctx = h.ctx.clone();
+    h.app.open_paths(&ctx, vec![locked]);
+    h.settle();
+    assert!(!h.app.settings.recent_files.iter().any(|f| f.ends_with("locked.txt")), "{:?}", h.app.settings.recent_files);
+    assert!(h.app.settings.recent_files[0].ends_with("start.txt"));
+}
+
+#[test]
+fn open8_open_recent_lists_files_and_folders() {
+    let mut h = Harness::with_files(&[("first.txt", b"1"), ("second.txt", b"2")]);
+    assert!(h.app.settings.recent_files[0].ends_with("second.txt"), "{:?}", h.app.settings.recent_files);
+    assert_eq!(h.app.settings.recent_files.len(), 2);
+    assert_eq!(h.app.settings.recent_folders.len(), 1, "one folder, once");
+    let file = text_at(&mut h, "File").expect("File menu");
+    click(&mut h, file);
+    let recent = text_at(&mut h, "Open Recent").expect("Open Recent");
+    click(&mut h, recent);
+    let s = h.screen();
+    assert!(s.contains("first.txt") && s.contains("Recent folders") && s.contains("Clear Recent"), "{s}");
+    let clear = text_at(&mut h, "Clear Recent").unwrap();
+    click(&mut h, clear);
+    assert!(h.app.settings.recent_files.is_empty() && h.app.settings.recent_folders.is_empty());
 }

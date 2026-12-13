@@ -43,7 +43,7 @@ pub fn fetch(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
         return Err("The update address must start with https://".into());
     }
-    let mut cmd = std::process::Command::new("curl");
+    let mut cmd = std::process::Command::new(crate::platform::system_tool("curl"));
     cmd.args(["-fsSL", "--max-time", "4", "--max-filesize", "65536", url]);
     #[cfg(windows)]
     {

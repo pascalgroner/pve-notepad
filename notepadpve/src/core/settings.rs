@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::fileio::atomic_write;
+use super::fileio::atomic_write_private;
 
 /// Public version file read by File > About > Check new Version (updated by the release workflow).
 pub const DEFAULT_UPDATE_URL: &str = "https://raw.githubusercontent.com/pascalgroner/pve-notepad/main/version.json";
@@ -60,12 +60,30 @@ pub struct Settings {
     pub window_w: f32,
     pub window_h: f32,
     pub window_maximized: bool,
+    /// Quick Open: favourite folders, recent files and folders (newest first), options.
+    pub favorite_folders: Vec<String>,
+    pub recent_files: Vec<String>,
+    pub recent_folders: Vec<String>,
+    pub quick_open_subfolders: bool,
+    pub quick_open_contents: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { zoom: 100, ask_on_close: true, markdown_view: "source".into(), restore_session: true, backup_delay_ms: 3000, backup_max_interval_s: 30, default_encoding: "utf-8".into(), theme: "system".into(), title_format: "name_folder".into(), line_numbers: false, highlight_syntax: true, file_watch: "ask".into(), word_wrap: false, single_instance: true, update_url: DEFAULT_UPDATE_URL.into(), indent_guides: true, match_braces: true, folding: true, markdown_lint: true, show_whitespace: false, show_eol: false, highlight_current_line: false, mark_occurrences: true, long_line_column: 0, window_w: 0.0, window_h: 0.0, window_maximized: false }
+        Settings { zoom: 100, ask_on_close: true, markdown_view: "source".into(), restore_session: true, backup_delay_ms: 3000, backup_max_interval_s: 30, default_encoding: "utf-8".into(), theme: "system".into(), title_format: "name_folder".into(), line_numbers: false, highlight_syntax: true, file_watch: "ask".into(), word_wrap: false, single_instance: true, update_url: DEFAULT_UPDATE_URL.into(), indent_guides: true, match_braces: true, folding: true, markdown_lint: true, show_whitespace: false, show_eol: false, highlight_current_line: false, mark_occurrences: true, long_line_column: 0, window_w: 0.0, window_h: 0.0, window_maximized: false, favorite_folders: Vec::new(), recent_files: Vec::new(), recent_folders: Vec::new(), quick_open_subfolders: false, quick_open_contents: false }
     }
+}
+
+/// Lengths of the Quick Open lists.
+pub const MAX_FAVORITES: usize = 30;
+pub const MAX_RECENT: usize = 20;
+
+/// Put `item` first in a most-recent-first list without duplicates (case ignored on Windows).
+pub fn push_recent(list: &mut Vec<String>, item: &str, max: usize) {
+    let same = |a: &str| if cfg!(windows) { a.eq_ignore_ascii_case(item) } else { a == item };
+    list.retain(|x| !same(x));
+    list.insert(0, item.to_owned());
+    list.truncate(max);
 }
 
 const HEADER: &str = "# notepadpve settings. This file lives next to notepadpve.exe; copy the folder to move the app.\n# Edit while the program is closed (it rewrites the file when settings change; comments are not kept).\n\n";
@@ -95,6 +113,9 @@ impl Settings {
         if encoding_rs::Encoding::for_label(self.default_encoding.as_bytes()).is_none() {
             self.default_encoding = "utf-8".into();
         }
+        self.favorite_folders.truncate(MAX_FAVORITES);
+        self.recent_files.truncate(MAX_RECENT);
+        self.recent_folders.truncate(MAX_RECENT);
         self
     }
 
@@ -125,7 +146,7 @@ impl Settings {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(io::Error::other)?;
-        atomic_write(path, format!("{HEADER}{body}").as_bytes())
+        atomic_write_private(path, format!("{HEADER}{body}").as_bytes())
     }
 }
 

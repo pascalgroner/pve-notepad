@@ -4,6 +4,7 @@
 //! bold face to rely on, so bold text is painted a second time slightly to the right.
 //! Nothing is fetched from the network: web images show their address.
 
+use std::sync::mpsc;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,6 +50,8 @@ pub struct Output {
 }
 
 enum Picture {
+    /// Being read on its own thread.
+    Loading(mpsc::Receiver<(Result<egui::ColorImage, String>, Option<SystemTime>)>),
     Ready(egui::TextureHandle, Option<SystemTime>),
     Failed(String, Option<SystemTime>),
 }
@@ -107,9 +110,9 @@ impl Preview {
         self.blocks = blocks;
         self.code.clear();
         // Images that changed on disk are read again.
-        self.images.retain(|p, pic| {
-            let (Picture::Ready(_, seen) | Picture::Failed(_, seen)) = pic;
-            *seen == modified(p)
+        self.images.retain(|p, pic| match pic {
+            Picture::Loading(_) => true,
+            Picture::Ready(_, seen) | Picture::Failed(_, seen) => *seen == modified(p),
         });
     }
 
@@ -273,15 +276,24 @@ impl Preview {
             None if mdrender::is_web(url) => Some("web images are not loaded".to_owned()),
             None => Some("not a local file".to_owned()),
             Some(path) => {
-                if !self.images.contains_key(&path) {
-                    let picture = load_image(ui.ctx(), &path);
-                    self.images.insert(path.clone(), picture);
+                let picture = self.images.entry(path.clone()).or_insert_with(|| start_image(ui.ctx(), &path));
+                if let Picture::Loading(rx) = picture {
+                    match rx.try_recv() {
+                        Ok((Ok(image), seen)) => *picture = Picture::Ready(ui.ctx().load_texture(path.display().to_string(), image, egui::TextureOptions::LINEAR), seen),
+                        Ok((Err(why), seen)) => *picture = Picture::Failed(why, seen),
+                        Err(mpsc::TryRecvError::Empty) => {}
+                        Err(mpsc::TryRecvError::Disconnected) => *picture = Picture::Failed("this image could not be read".into(), None),
+                    }
                 }
-                match &self.images[&path] {
+                match picture {
+                    Picture::Loading(_) => {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                        Some("loading…".to_owned())
+                    }
                     Picture::Ready(texture, _) => {
                         let full = texture.size_vec2();
                         let scale = (width / full.x).min(1.0);
-                        let response = ui.add(egui::Image::from_texture(texture).fit_to_exact_size(full * scale).sense(Sense::click()));
+                        let response = ui.add(egui::Image::from_texture(&*texture).fit_to_exact_size(full * scale).sense(Sense::click()));
                         response.on_hover_text(shown);
                         None
                     }
@@ -320,30 +332,39 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn load_image(ctx: &egui::Context, path: &Path) -> Picture {
-    let seen = modified(path);
-    let decode = || -> Result<egui::ColorImage, String> {
-        let meta = std::fs::metadata(path).map_err(|_| "file not found".to_owned())?;
-        if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
-            return Err("not a file of up to 20 MB".into());
-        }
-        let mut reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
-        limits.max_alloc = Some(256 << 20);
-        reader.limits(limits);
-        let mut picture = reader.decode().map_err(|_| "this image cannot be shown (PNG, JPEG and GIF up to 8192 px are)".to_owned())?;
-        if picture.width().max(picture.height()) > MAX_IMAGE_SIDE {
-            picture = picture.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE);
-        }
-        let rgba = picture.to_rgba8();
-        Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
-    };
-    match decode() {
-        Ok(image) => Picture::Ready(ctx.load_texture(path.display().to_string(), image, egui::TextureOptions::LINEAR), seen),
-        Err(why) => Picture::Failed(why, seen),
+/// Read and scale an image in the background; a large one must not stall the window.
+fn start_image(ctx: &egui::Context, path: &Path) -> Picture {
+    /// One image at a time, so a page full of large ones does not fill the memory.
+    static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let (tx, rx) = mpsc::channel();
+    let (ctx, path) = (ctx.clone(), path.to_path_buf());
+    // If the thread cannot start, the closed channel reports it.
+    let _ = std::thread::Builder::new().name("preview-image".into()).spawn(move || {
+        let _one = DECODING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seen = modified(&path);
+        let _ = tx.send((decode_image(&path), seen));
+        ctx.request_repaint();
+    });
+    Picture::Loading(rx)
+}
+
+fn decode_image(path: &Path) -> Result<egui::ColorImage, String> {
+    let meta = std::fs::metadata(path).map_err(|_| "file not found".to_owned())?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
+        return Err("not a file of up to 20 MB".into());
     }
+    let mut reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    let mut picture = reader.decode().map_err(|_| "this image cannot be shown (PNG, JPEG and GIF up to 8192 px are)".to_owned())?;
+    if picture.width().max(picture.height()) > MAX_IMAGE_SIDE {
+        picture = picture.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE);
+    }
+    let rgba = picture.to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
 }
 
 fn checkbox(painter: &egui::Painter, rect: Rect, done: bool, color: Color32) {

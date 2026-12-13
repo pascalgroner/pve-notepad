@@ -3,6 +3,45 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
+## [0.9.63] - 2026-12-13
+
+### Added
+- Quick Open (Ctrl+P): find a file by name or by the text inside it, in one folder or with its subfolders; recent files first; `name:12` opens at a line.
+- Favourite folders with stars (on the folder or on a file's row), Alt+1..9; recent folders; File > Open Recent.
+- Searches run in the background with progress (files, folders, current folder) and can be stopped; slow network folders stay usable.
+- SQL conversion: `CROSS` / `OUTER APPLY` and `JOIN LATERAL` both ways, `PIVOT` to filtered aggregates, `FILTER` to `CASE`, JSON functions and operators, `TEXT` / `NVARCHAR(MAX)` / `json` types.
+- SQL files have their own menu and action bar: quoted and number lists, values for IN, list on one line, back to plain lines, insert rows and INSERT statements, and conversion between T-SQL and PostgreSQL (the rest is marked TODO).
+- SQL dialect per tab (T-SQL, PostgreSQL, Oracle, MySQL, MariaDB, SQLite, ANSI), switched in the status bar; more SQL file endings.
+- Manipulation > Clean Up Text for every file: trim lines, normalise spaces, apostrophes, quotes, dashes and underscores, remove invisible and typographic characters.
+
+### Changed
+- The Markdown menu shows for Markdown files only; the SQL menu for SQL files only.
+
+### Fixed
+- Converting a script with an unclosed quoted name that ends in a non-ASCII character no longer crashes. A new test sends random odd text into every text function.
+- Quick Open no longer waits for an offline network share when it opens; a text search for something like `error:404` or `</div>` searches all of it.
+- A partly typed path lists the matches in that folder, and `~` is the home folder.
+- A file that fails to open does not stay in the recent files.
+- Follow mode reads a very large backlog in pieces; images in the Markdown preview load in the background.
+- The core library builds and tests without the window part again (`--no-default-features --lib`).
+
+### Security
+- Linux and macOS: backups of unsaved documents, session, settings, instance file and log are readable by the owner only.
+- Saving writes through a new temporary file with an unguessable name, so a prepared link cannot redirect it.
+- Releases are built with read-only repository access except for the publishing step, with actions pinned to a commit and without a build cache.
+- The single-instance port checks its token (now from the operating system's random numbers) before reading a message and limits waiting connections.
+- `curl` and the other system programs are started by their full path.
+
+### Coming next
+1. **Tabs:** reopen a closed tab, drag to reorder, pinned tabs.
+2. **Find in files:** search all open tabs, replace in files, regular expressions in Quick Open.
+3. **Markdown live view:** formatting shown in the editor itself.
+4. **Markdown links and tables:** Ctrl+click on links, table size picker, hints on squiggles.
+5. **SQL conversion II:** `DATEDIFF`, variables, procedures, `UNPIVOT`, `OPENJSON`; then Oracle, MySQL, MariaDB and SQLite.
+6. **Packaging:** macOS app bundle, Linux AppImage, signed Windows installer.
+
+The full plan is in [docs/PRD.md](https://github.com/pascalgroner/pve-notepad/blob/main/docs/PRD.md), section 6.
+
 ## [0.9.54] - 2026-12-12
 
 First public release of PVE Notepad, a small, fast text editor for Windows, macOS and Linux with first-class Markdown.

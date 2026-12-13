@@ -25,8 +25,11 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 - **FIL-5 Line endings.** LF, CRLF and CR are preserved exactly, mixed files stay mixed. Enter inserts the document's own ending (new documents: the platform default). Encoding menu > Convert line endings converts the whole document in one undo step. The status bar shows the ending, and flags mixed files.
 - **FIL-6 Save.** Atomic: write a temporary file next to the target, flush, replace. A failed save leaves the original untouched. Save, Save As, close prompts (Save / Don't save / Cancel) for a dirty tab.
 - **FIL-7 File watching.** Setting `file_watch`: `ask` (banner "changed on disk" with Reload / Ignore), `auto` (silent reload of clean files, banner for dirty ones), `off`. A deleted file is marked in the tab.
-- **FIL-8 Follow mode.** Toggle (Ctrl+Shift+F): appends of another process are shown and the view sticks to the end. Mutually exclusive with column mode.
+- **FIL-8 Follow mode.** Toggle (Ctrl+Shift+F): appends of another process are shown and the view sticks to the end. At most 4 MB are read per poll; a larger backlog is caught up. Mutually exclusive with column mode.
 - **FIL-9 Syntax of paths.** `file:line:col` on the command line; Windows drive letters are never split.
+- **FIL-10 Quick Open.** Ctrl+P (File menu, palette) opens a compact panel beside the system dialog (Ctrl+O, also reached with "Browse..."). It searches one folder, at first the current file's: by file name (fuzzy, the name counts more than the path) or, with "Text in files", by the text inside the files (case ignored; binary files and files over 20 MB skipped; results show file, line and the line's text). "Include subfolders" sits beside the field. Both options are remembered. An empty field shows the recent files first. `name:12` opens at line 12 (name search only; in a text search the colon and number are part of the text); a typed path (`D:\work\`, `..\`, `~/`) switches the folder, a partly typed one (`reports/inv`) lists the matches in that folder, and Tab completes it; in a text search everything typed is text. Enter opens, Ctrl+Enter opens and keeps the panel, Esc stops a running search, then closes.
+- **FIL-11 Favourite and recent folders.** A star on the folder line, and on each result row for the folder that holds the file, adds or removes a favourite (at most 30, kept in the settings); favourites show as a row of folder names, Alt+1..9 switch to them, a missing one is greyed, and a recent file that is gone stays listed, marked "not found". Whether they exist is asked in the background, one drive or share at a time on its own thread, so an offline share never freezes the window. The last 20 files and their folders are kept (opening or saving). File > Open Recent lists recent files, favourite folders and recent folders (a folder opens the system dialog there) and can clear the list.
+- **FIL-12 Search progress.** The search runs on its own thread and shows what it is doing: files and folders so far, the folder being read, a Stop button (Esc). The result line tells found and searched files, unreadable folders, stop and limit (50 000 files or 2 000 results). A search stopped while an unreachable share does not answer ends when the system call returns. It never enters `.git`, `node_modules`, `target` and similar, and does not follow linked folders (no loops). With nothing found in one folder it offers "Include subfolders".
 
 ## 3. Tabs, session and hot exit (TAB)
 
@@ -51,6 +54,10 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 - **EDT-10 Column mode.** Alt+C or Alt+drag: box selection with one caret per row, typing/Backspace/Delete on every marked row, paste (line N to row N, else whole text into every row), copy/cut/delete the box, indent, case, Number Rows; Shift+Alt+arrows extend; Esc or a plain click leaves.
 - **EDT-11 Go to line.** Ctrl+G, line or `line:col`.
 - **EDT-12 Auto indent and brackets.** New lines copy the previous indent; matching brackets are highlighted; Ctrl+Backspace/Delete delete words (a selection is deleted instead).
+
+- **EDT-13 Text clean-up.** For all file types, on the selected lines or all lines, one undo step: Trim Lines (both ends, visible and invisible), Normalise Spaces (every kind of space to a normal one, zero-width characters removed, tabs kept, joiners inside emoji kept), Normalise Apostrophes and Quotes, Normalise Dashes and Underscores (a dash never becomes an underscore), Remove Invisible Characters, Typographic Characters to Plain. In SQL the backtick stays and a converted apostrophe inside a string is doubled.
+- **EDT-14 SQL tools.** Quoted list, number list, values for `IN` (brackets only), list on one line, back to plain lines, insert rows `('a','b'),` and `INSERT` statements from a header line. `'` is doubled (and `\` for MySQL and MariaDB); commas are not escaped; a column is unquoted only if all its values are plain numbers without a leading zero; `NULL` stays. Splitting asks for comma, semicolon or tab. T-SQL statements hold at most 1000 rows; Oracle gets one statement per row. Decisions and open tasks: [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md).
+- **EDT-15 Script conversion.** SQL tabs with the dialect T-SQL or PostgreSQL convert to the other one; the result opens in a new tab with that dialect, the source stays. Converted: row limits (`TOP` / `LIMIT` / `OFFSET`), quoted names, string joining, common functions (nulls, length, position, date parts, now, new id), casts, column data types (`TEXT`, `NTEXT` and `NVARCHAR(MAX)` to `TEXT`; `json` and `jsonb` to `NVARCHAR(MAX)`), identity columns, temporary table names (to PostgreSQL), `GO`, table hints. `CROSS APPLY` / `OUTER APPLY` and `CROSS JOIN LATERAL` / `LEFT JOIN LATERAL ... ON TRUE` convert both ways. `PIVOT` becomes one `agg(x) FILTER (WHERE col = 'value')` per value with a `GROUP BY` (the kept columns come from a bracketed source query, else from the select list, marked to check); `FILTER` becomes `agg(CASE WHEN ... END)` in T-SQL. JSON: `JSON_VALUE` / `JSON_QUERY` with a simple path become `#>>` / `#>`, `ISJSON` becomes `IS JSON`; `->`, `->>`, `#>`, `#>>` become `JSON_VALUE` / `JSON_QUERY`. `HAVING` needs no change. Strings and comments are never changed. What cannot be converted (`UNPIVOT`, `OPENJSON`, `JSON_MODIFY`, ...) gets a `TODO` comment and is counted in the status bar. Procedures, variables and other dialects are not converted.
 
 ## 5. Search (SRC)
 
@@ -84,7 +91,7 @@ the caret; every button has a tooltip) and the command palette ("Markdown: ...")
 | MD-5 | Insert table, format and align table, insert/delete row, insert column | Ctrl+Alt+T, Alt+Shift+F, Alt+Down, Alt+Shift+Backspace, Alt+Right |
 | MD-6 | Link (clipboard URL is used), image (file picker), reference link, footnote | Ctrl+K, Ctrl+Shift+I, Ctrl+Shift+L, Ctrl+Alt+F |
 | MD-7 | Next / previous problem, quick fix, show or hide problems list | F8, Shift+F8, Ctrl+., menu |
-| MD-8 | Preview beside the source or alone, drawn by the program itself: headings, emphasis, lists, tasks, quotes, code, tables, rules, links, local images | Ctrl+Shift+M, Ctrl+Shift+U, formatting bar, menu |
+| MD-8 | Preview beside the source or alone, drawn by the program itself: headings, emphasis, lists, tasks, quotes, code, tables, rules, links, local images (read in the background) | Ctrl+Shift+M, Ctrl+Shift+U, formatting bar, menu |
 
 - **MD-8 Preview.** Markdown documents only; the choice (`markdown_view` = `source`, `split`, `preview`) is remembered. Under 640 px window width the preview replaces the source. The preview follows the text after a short pause, scrolls together with the source, and a double-click on a block moves the caret to its line. Links open with a click: web and mail addresses in the system, files in a tab, `#name` at the heading. Nothing is loaded from the network, including network shares; web images show their address, HTML is shown as text. Images: PNG, JPEG, GIF up to 20 MB and 8192 px. Documents over 2 MB have no preview. Markdown commands are off while only the preview is shown.
 
@@ -116,7 +123,8 @@ Code blocks, indented code and code spans are never scanned.
 
 ## 8. Application shell (APP)
 
-- **APP-1 Menus.** File, Edit, Lines, Bookmarks, Manipulation, Formatting, Sort, Column, Markdown, Language, Encoding, View, Help. Each topic has its own recognisably named menu; right-aligned shortcuts; the File menu starts with the command palette and ends with About and Exit.
+- **APP-1 Menus.** File, Edit, Lines, Bookmarks, Manipulation, Formatting, Sort, Column, Markdown or SQL (by file type), Language, Encoding, View, Help. Each topic has its own recognisably named menu; right-aligned shortcuts; the File menu starts with the command palette and ends with About and Exit.
+- **APP-10 Tools by file type.** The Markdown menu and formatting bar show for Markdown tabs, the SQL menu and action bar for SQL tabs (`.sql`, `.ddl`, `.dml`, `.tsql`, `.pgsql`, `.psql`, `.pks`, `.pkb`, `.pls`, `.plsql`, `.mysql`, `.mariadb`). The status bar of an SQL tab names the dialect and switches it (T-SQL, PostgreSQL, Oracle, MySQL, MariaDB, SQLite, ANSI SQL); the file ending sets the first choice.
 - **APP-2 Action bar.** Icons in the tab row: Save, Undo, Redo, Find, Follow, Column, history; same actions as the menus.
 - **APP-3 Command palette.** Ctrl+Shift+P: fuzzy search over every command with its shortcut; includes Markdown, languages, encodings and themes.
 - **APP-4 Shortcut overview.** F1: every command with its key, grouped, with a filter.
@@ -135,7 +143,7 @@ Code blocks, indented code and code spans are never scanned.
 ## 9. Update check (UPD)
 
 On request only (never in the background): File > About > Check new Version downloads the JSON file named by the
-setting `update_url` over HTTPS with the system `curl` (4 s timeout, 64 KB limit) and compares versions. The file has
+setting `update_url` over HTTPS with the system `curl`, started by its full path (4 s timeout, 64 KB limit) and compares versions. The file has
 the form `{"version": "0.9.50", "url": "<releases page>", "notes": "<text>"}`. Nothing is sent except the request.
 The default address is the `version.json` of the public repository.
 
@@ -161,10 +169,10 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | Id | Requirement |
 | --- | --- |
 | NFR-1 Performance | Cold start under 100 ms to first frame; 100 MB opens in about 1 s; frame work below 1 ms when scrolling; idle CPU about 0 %. |
-| NFR-2 Reliability | No data loss on crash or kill (hot exit); atomic save; a panic in one frame does not end the app; crash log with backtrace next to the program. |
+| NFR-2 Reliability | No data loss on crash or kill (hot exit); atomic save through a new temporary file with an unguessable name (an existing file or link is never opened); a panic in one frame does not end the app; crash log with backtrace next to the program. |
 | NFR-3 Size | Release binary under 8 MB per platform; no runtime dependencies besides the system graphics driver (and `curl` for the update check). |
 | NFR-4 Portability | Targets: Windows 10/11, current macOS, Linux with X11 or Wayland and OpenGL 2.1+. Verified so far on Windows; macOS and Linux are built and tested by the CI workflow. |
-| NFR-5 Privacy | No telemetry; no network access except the explicit update check; backups are plain text on the user's disk (documented). |
+| NFR-5 Privacy | No telemetry; no network access except the explicit update check; backups are plain text on the user's disk (documented); on Linux and macOS the backups, session, settings, instance file and log are readable by the owner only. The single-instance port listens on loopback only, checks a random token from the operating system before it reads a message, and limits waiting connections; system programs are started by full path. |
 | NFR-6 Quality | Unit, property and headless UI tests run on every commit; clippy clean; manual checklist per release. |
 | NFR-7 Accessibility | Every function reachable by keyboard; high-DPI aware; limits of the GUI toolkit for screen readers documented. |
 
@@ -174,7 +182,7 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | --- | --- | --- |
 | R-1 | Regex helper: pattern library, test field, token explanation, cheat sheet, before/after preview | uses the same engine as the find panel |
 | R-2 | Advanced regex engine (look-around, back-references) as an option | feature flag already prepared |
-| R-3 | Recent files, pinned tabs, reopen closed tab, drag to reorder, tab overflow list | |
+| R-3 | Pinned tabs, reopen closed tab, drag to reorder, tab overflow list | recent files and folders are FIL-11 |
 | R-4 | Follow link (Ctrl+click) to URLs, files and definitions; convert inline link to reference link and back | |
 | R-5 | Insert-table size picker; add/remove column left; column alignment cycling | |
 | R-6 | Hover text for squiggles; lint rule configuration | |
@@ -186,3 +194,5 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | R-12 | Export to HTML and PDF, printing | |
 | R-13 | EditorConfig, spell check, snippets, symbol outline | |
 | R-14 | Translations; screen-reader support; plug-in API | |
+| R-15 | Script conversion for further dialects and further SQL, text, JSON, XML and CSV tools | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |
+| R-16 | Quick Open: rename and reorder favourites, favourites in Save As, regular expressions in the text search, replace in files | [QUICK-OPEN.md](QUICK-OPEN.md) |

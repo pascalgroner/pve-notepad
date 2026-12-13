@@ -691,18 +691,22 @@ impl Editor {
     }
 
     /// Replace the text of lines `l1..=l2` (without the final line break) as one edit.
-    fn replace_line_block(&mut self, l1: usize, l2: usize, new_text: &str) {
+    /// False when the text is already the same.
+    pub fn replace_line_block(&mut self, l1: usize, l2: usize, new_text: &str) -> bool {
         let (a, b) = (self.line_start(l1), self.line_end(l2));
-        if self.doc.rope.slice(a..b) != new_text {
+        let changes = self.doc.rope.slice(a..b) != new_text;
+        if changes {
             self.apply(a, b, new_text, Kind::Other, false);
             self.select_range(a, a + new_text.chars().count());
             if let Some(g) = self.undo.last_mut() {
                 g.after = self.sel;
             }
         }
+        changes
     }
 
-    fn block_lines(&self, l1: usize, l2: usize) -> Vec<String> {
+    /// The text of lines `l1..=l2`, one string per line without its break.
+    pub fn block_lines(&self, l1: usize, l2: usize) -> Vec<String> {
         (l1..=l2).map(|l| self.doc.rope.slice(self.line_start(l)..self.line_end(l)).to_string()).collect()
     }
 

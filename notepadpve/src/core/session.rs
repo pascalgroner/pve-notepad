@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::document::{DocMeta, Document};
 use super::encoding::{Bom, EncodingOrigin};
 use super::eol::Eol;
-use super::fileio::atomic_write;
+use super::fileio::{atomic_write_private, create_private_dir};
 
 pub const SCHEMA: u32 = 1;
 
@@ -124,8 +124,8 @@ impl Store {
     }
 
     pub fn write_backup(&self, id: u64, text: &str) -> io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        atomic_write(&self.backup_path(id), text.as_bytes())
+        create_private_dir(&self.dir)?;
+        atomic_write_private(&self.backup_path(id), text.as_bytes())
     }
 
     pub fn read_backup(&self, id: u64) -> io::Result<String> {
@@ -138,9 +138,9 @@ impl Store {
 
     /// Write the session file (call after the backups it refers to).
     pub fn write_session(&self, s: &SessionFile) -> io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         let json = serde_json::to_vec_pretty(s).map_err(io::Error::other)?;
-        atomic_write(&self.session_path(), &json)
+        atomic_write_private(&self.session_path(), &json)
     }
 
     /// `Ok(None)`: nothing stored. A corrupt or newer-schema file is an error and is left untouched.

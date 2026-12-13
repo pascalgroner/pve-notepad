@@ -95,7 +95,7 @@ pub const LANGS: &[Lang] = &[
     Lang { name: "Shell", syntax: "Bourne Again Shell (bash)", exts: &["sh", "bash", "zsh"] },
     Lang { name: "Batch", syntax: "Batch File", exts: &["bat", "cmd"] },
     Lang { name: "PowerShell", syntax: "", exts: &["ps1", "psm1"] },
-    Lang { name: "SQL", syntax: "SQL", exts: &["sql"] },
+    Lang { name: "SQL", syntax: "SQL", exts: &["sql", "ddl", "dml", "tsql", "pgsql", "psql", "pks", "pkb", "pls", "plsql", "mysql", "mariadb"] },
     Lang { name: "HTML", syntax: "HTML", exts: &["html", "htm", "xhtml"] },
     Lang { name: "XML", syntax: "XML", exts: &["xml", "xsd", "xsl", "svg", "csproj", "config", "resx"] },
     Lang { name: "CSS", syntax: "CSS", exts: &["css"] },

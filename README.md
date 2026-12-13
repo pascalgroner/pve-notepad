@@ -13,6 +13,8 @@ and first-class Markdown. Free and open source (MIT).
 - **Never lose work.** Changed documents are asked about before closing; unsaved tabs survive a crash or shutdown and come back at the next start (or, as a setting, every exit, without asking).
 - **Fast.** Virtualised view on a rope buffer: a 100 MB file opens in about a second and scrolls smoothly; idle CPU is near zero.
 - **Markdown at its best.** Formatting bar, shortcuts, smart lists and tables, reference links, footnotes, lint with quick fixes, live preview beside the source.
+- **SQL and clean-up.** Turn lines into quoted lists, `IN` values or `INSERT` rows for seven dialects, and convert scripts between T-SQL and PostgreSQL; trim lines and normalise spaces, quotes and dashes in any file.
+- **Quick Open.** `Ctrl+P` finds files by name or by their text, with favourite and recent folders; slow searches show progress and can be stopped.
 - **Power tools.** Column mode, sort, align, wrap, modify lines, regex search and replace, bookmarks, folding, 30 languages with highlighting, log file colouring, command palette.
 - **Portable.** Settings, log and backups sit next to the program when its folder is writable.
 
@@ -26,6 +28,7 @@ SHA256 checksums. Details and first-start notes for macOS and Linux: [docs/DOWNL
 
 | | |
 | --- | --- |
+| Quick Open | `Ctrl+P` |
 | Command palette | `Ctrl+Shift+P` |
 | All shortcuts | `F1` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` (plain, backslash escapes, regular expressions) |
@@ -43,6 +46,7 @@ Command line: `notepadpve [options] [file[:line[:col]] ...]`, `-` reads standard
 - [Building from source](docs/BUILDING.md) (platforms, GUI libraries)
 - [Releasing](docs/RELEASING.md) (version and build number, workflow, download layout)
 - [Testing](docs/TESTING.md) (automated tests, manual checklist)
+- [Review and fix list](docs/REVIEW.md) (code and security review, open fixes)
 - [AI-assisted development](docs/AI-DEVELOPMENT.md) (Claude Code setup, recommended plugins and skills)
 - [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security](SECURITY.md)
 - [Logo and brand guide](branding/BRAND-GUIDE.md)

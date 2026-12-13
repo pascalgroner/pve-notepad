@@ -12,6 +12,8 @@ use encoding_rs::Encoding;
 
 mod about;
 mod markdown;
+mod quickopen;
+mod tools;
 mod palette;
 #[cfg(test)]
 mod tests;
@@ -93,6 +95,8 @@ struct Tab {
     untitled: u32,
     view: EditorView,
     preview: crate::ui::preview::Preview,
+    /// SQL dialect chosen in the status bar; by the file ending when `None`.
+    dialect: Option<crate::core::sqltools::Dialect>,
     /// Source line and preview line last brought together.
     synced_line: usize,
     preview_top: usize,
@@ -147,6 +151,8 @@ enum Dialog {
     EncloseWith { before: String, after: String, fresh: bool },
     InsertTag { text: String, fresh: bool },
     Wrap { text: String, error: Option<String>, fresh: bool },
+    /// Delimiter (and table name) asked before lines are split into columns.
+    SqlRows { delim: char, table: Option<String>, error: Option<String>, fresh: bool },
 }
 
 /// Asks for an image file, starting in the given folder; `None` when cancelled.
@@ -210,6 +216,8 @@ pub struct App {
     about: Option<about::About>,
     /// The Markdown problems list under the editor is shown.
     problems_open: bool,
+    /// Quick Open (Ctrl+P) while it is open.
+    quick: Option<quickopen::QuickOpen>,
 }
 
 fn to_ms(t: SystemTime) -> i64 {
@@ -254,6 +262,7 @@ impl Tab {
             untitled,
             view: EditorView::new(editor),
             preview: Default::default(),
+            dialect: None,
             synced_line: 0,
             preview_top: 0,
             loading: None,
@@ -369,6 +378,7 @@ impl App {
             shortcuts: None,
             about: None,
             problems_open: false,
+            quick: None,
         };
         let _ = DEFAULT_ENCODING.set(opts.settings.encoding());
         app.reload_themes();
@@ -599,6 +609,7 @@ impl App {
                 self.say(format!("{}: file not found", p.display()));
                 continue;
             }
+            self.note_recent(&p);
             let id = self.alloc_id();
             let mut t = Tab::new(id, 0, Editor::new(Document::new()));
             t.loading = Some(spawn_load(ctx, p.clone(), None));
@@ -719,6 +730,7 @@ impl App {
                 t.backed_rev = t.view.editor.revision();
                 t.path = Some(path.clone());
                 let id = t.id;
+                self.note_recent(&path);
                 if let Some(s) = &self.store {
                     s.remove_backup(id);
                 }
@@ -937,7 +949,10 @@ impl App {
         for (id, msg) in failed {
             if let Some(i) = self.index_of(id) {
                 // A failed first load leaves an empty path-less tab; drop it.
-                self.tabs[i].path = None;
+                if let Some(p) = self.tabs[i].path.take() {
+                    // A file that could not be opened does not stay in the recent files.
+                    self.settings.recent_files.retain(|f| Path::new(f) != p);
+                }
                 if self.tabs[i].view.editor.is_empty() {
                     self.close_tab(i);
                 }
@@ -1047,6 +1062,9 @@ impl App {
         let c = Modifiers::COMMAND;
         let mut settings_key = false;
         let mut palette_key = false;
+        let mut quick_key = false;
+        // Quick Open uses Alt+1..9 for its favourites.
+        let quick_open = self.quick.is_some();
         let mut help_key = false;
         let (mut save_as, mut save, mut new, mut open, mut close, mut follow, mut next_mru, mut prev) = (false, false, false, false, false, false, false, false);
         let mut jump: Option<usize> = None;
@@ -1062,12 +1080,13 @@ impl App {
             follow = i.consume_key(cs, Key::F);
             settings_key = i.consume_key(c, Key::Comma);
             palette_key = i.consume_key(cs, Key::P);
+            quick_key = i.consume_key(c, Key::P);
             help_key = i.consume_key(Modifiers::NONE, Key::F1);
             prev = i.consume_key(cs, Key::Tab);
             next_mru = i.consume_key(c, Key::Tab);
             let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             let m = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::ALT };
-            for (n, k) in keys.iter().enumerate() {
+            for (n, k) in keys.iter().enumerate().filter(|_| !quick_open) {
                 if i.consume_key(m, *k) {
                     jump = Some(n);
                 }
@@ -1078,6 +1097,9 @@ impl App {
         }
         if palette_key && self.palette.is_none() {
             self.open_palette();
+        }
+        if quick_key && self.quick.is_none() && self.palette.is_none() {
+            self.open_quick(ctx);
         }
         if settings_key {
             self.settings_ui.get_or_insert_with(SettingsUi::default);
@@ -1390,6 +1412,11 @@ impl App {
                         ui.close_menu();
                         self.open_dialog(ctx);
                     }
+                    if ui.add(mi("Quick Open…", "Ctrl+P")).clicked() {
+                        ui.close_menu();
+                        self.open_quick(ctx);
+                    }
+                    ui.menu_button("Open Recent", |ui| self.recent_menu(ui, ctx));
                     if ui.add(mi("Save", "Ctrl+S")).clicked() {
                         ui.close_menu();
                         self.save_tab(a, false, None);
@@ -1624,6 +1651,7 @@ impl App {
                             }
                         }
                     });
+                    ui.menu_button("Clean Up Text", |ui| self.clean_menu(ui));
                     ui.separator();
                     if ui.add(mi("Toggle Line Comment", "Ctrl+Q")).clicked() {
                         ui.close_menu();
@@ -1790,7 +1818,13 @@ impl App {
                         }
                     });
                 });
-                ui.menu_button("Markdown", |ui| self.markdown_menu(ui));
+                // Tool menus follow the language of the tab.
+                if self.active_is_markdown() {
+                    ui.menu_button("Markdown", |ui| self.markdown_menu(ui));
+                }
+                if self.active_is_sql() {
+                    ui.menu_button("SQL", |ui| self.sql_menu(ui));
+                }
                 ui.menu_button("Language", |ui| {
                     use crate::core::highlight::LANGS;
                     ui.set_min_width(200.0);
@@ -2211,6 +2245,9 @@ impl App {
                 ));
                 let lang = self.tabs[a].view.syntax.language().map_or("Plain Text", |i| crate::core::highlight::LANGS[i].name);
                 ui.label(lang);
+                if self.active_is_sql() {
+                    self.dialect_switch(ui, a);
+                }
                 let problems = self.tabs[a].lint.as_ref().map_or(0, |l| l.diags.len());
                 if problems > 0 {
                     let txt = format!("{problems} problem{}", if problems == 1 { "" } else { "s" });
@@ -2615,6 +2652,10 @@ impl App {
                     _ => self.dialog = Some(Dialog::Align { mode }),
                 }
             }
+            Dialog::SqlRows { delim, table, error, fresh } => {
+                let (delim, table, error, fresh) = (*delim, table.clone(), error.clone(), *fresh);
+                self.sql_rows_dialog(ctx, delim, table, error, fresh);
+            }
             Dialog::Wrap { text, error, fresh } => {
                 let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
                 egui::Window::new("Wrap to Column").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -2872,6 +2913,7 @@ impl App {
         self.tab_strip(ctx);
         self.menu_bar(ctx);
         self.format_bar(ctx);
+        self.sql_bar(ctx);
         self.banner_panel(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             self.find.show(ctx, &mut t.view, bar_frame(ctx));
@@ -2930,6 +2972,7 @@ impl App {
         self.dialogs(ctx);
         self.settings_window(ctx);
         self.palette_ui(ctx);
+        self.quick_ui(ctx);
         self.shortcuts_window(ctx);
         self.about_window(ctx);
         self.refresh_lint(ctx);

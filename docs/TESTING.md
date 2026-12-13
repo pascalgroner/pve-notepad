@@ -32,8 +32,11 @@ window manager, real hardware).
 | FIL-5 | `core::eol`, `core::document`; app `fil5_fil6_*` | C: hex check |
 | FIL-6 | `core::fileio`; app `fil5_fil6_*`, `fil6_*` | C: read-only and network targets, Save As dialog |
 | FIL-7 | app `fil7_*` | C: banner buttons |
-| FIL-8 | `core::follow`; app `fil8_*` | C: growing log |
+| FIL-8 | `core::follow` (also `nfr1_much_*`); app `fil8_*` | C: growing log |
 | FIL-9 | `cli` `location_suffixes`; app `fil9_*` | |
+| FIL-10 | `core::filesearch`; app `open1_*`, `fil10_*`, `ui::app::quickopen` | D: panel on a real screen, network folder |
+| FIL-11 | app `open3_*`, `open8_*`, `fil11_*` | D: Alt+1..9, greyed favourite |
+| FIL-12 | `core::filesearch` (stop, unreadable folder, skipped folders); app `open3_open5_*` | D: slow network folder, Stop |
 | TAB-1 | app `tab1_tab2_*` | D: strip scrolling, tooltip |
 | TAB-2 | app `tab1_tab2_*`, `fil6_tab2_*` | D: middle click, context menu |
 | TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown |
@@ -52,6 +55,9 @@ window manager, real hardware).
 | EDT-10 | `core::editor` column tests; `ui::editor_view` column tests; app `edt8_edt10_vew4_*` | B: Alt+drag |
 | EDT-11 | `core::editor` goto; app `edt9_edt11_*` | |
 | EDT-12 | `core::editor` newline, matching brace, word delete | |
+| EDT-13 | `core::textclean`; app `edt13_*` | B |
+| EDT-14 | `core::sqltools`; app `edt14_*` | B: delimiter dialog |
+| EDT-15 | `core::sqlconvert`; app `edt15_*` | B: run converted scripts on both servers |
 | SRC-1 | `ui::find_panel`; app `src1_*` | E |
 | SRC-2 | `core::search` | E |
 | SRC-3 | `core::search`, `ui::find_panel`; app `src3_*` | |
@@ -87,15 +93,16 @@ window manager, real hardware).
 | APP-5 | `core::settings`; app `app5_*`, `tab6_*` | G: each setting |
 | APP-6 | app `app6_*` | |
 | APP-7 | app `app7_upd_*` | G: third-party notices, link |
+| APP-10 | app `app10_*`, `vew8_app1_*`; `tests/installer.rs` | D: menu, bar and dialect switch |
 | APP-8 | | G: icons |
 | APP-9 | `tests/installer.rs` (file types, defaults) | G: install, update and uninstall with the options; right-click and double-click; PATH; newer-version prompt |
 | UPD | `core::update`; app `app7_upd_*` | G: real download |
 | CLI | `cli` unit tests; `tests/cli.rs` | Windows file-type registration |
 | NFR-1 | | H (and `examples/stage_timing`) |
-| NFR-2 | `ui::editor_view` random key storm; app `tab3_*`, `tab4_*` | D: forced panic and kill |
+| NFR-2 | `ui::editor_view` random key storm; `tests/odd_input.rs` (random text into every core function); `core::fileio` (`nfr2_temp_file_*`); app `tab3_*`, `tab4_*` | D: forced panic and kill |
 | NFR-3 | | H: release binary size |
 | NFR-4 | CI on Windows, Linux, macOS | G |
-| NFR-5 | `core::update` https-only | |
+| NFR-5 | `core::update` https-only; `core::fileio` `nfr5_*` file rights (Linux, macOS); `instance` and `platform` `nfr5_*` | |
 | NFR-6 | the whole suite and clippy in CI | |
 | NFR-7 | keys of the app tests | H |
 
