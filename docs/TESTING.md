@@ -32,7 +32,7 @@ window manager, real hardware).
 | FIL-5 | `core::eol`, `core::document`; app `fil5_fil6_*` | C: hex check |
 | FIL-6 | `core::fileio`; app `fil5_fil6_*`, `fil6_*` | C: read-only and network targets, Save As dialog |
 | FIL-7 | app `fil7_*` | C: banner buttons |
-| FIL-8 | `core::follow`; app `fil8_*` | C: growing log |
+| FIL-8 | `core::follow` (also `nfr1_much_*`); app `fil8_*` | C: growing log |
 | FIL-9 | `cli` `location_suffixes`; app `fil9_*` | |
 | FIL-10 | `core::filesearch`; app `open1_*`, `fil10_*`, `ui::app::quickopen` | D: panel on a real screen, network folder |
 | FIL-11 | app `open3_*`, `open8_*`, `fil11_*` | D: Alt+1..9, greyed favourite |
@@ -102,7 +102,7 @@ window manager, real hardware).
 | NFR-2 | `ui::editor_view` random key storm; `tests/odd_input.rs` (random text into every core function); `core::fileio` (`nfr2_temp_file_*`); app `tab3_*`, `tab4_*` | D: forced panic and kill |
 | NFR-3 | | H: release binary size |
 | NFR-4 | CI on Windows, Linux, macOS | G |
-| NFR-5 | `core::update` https-only; `core::fileio` `nfr5_*` file rights (Linux, macOS) | |
+| NFR-5 | `core::update` https-only; `core::fileio` `nfr5_*` file rights (Linux, macOS); `instance` and `platform` `nfr5_*` | |
 | NFR-6 | the whole suite and clippy in CI | |
 | NFR-7 | keys of the app tests | H |
 

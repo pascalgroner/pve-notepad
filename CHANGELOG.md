@@ -3,7 +3,7 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
-## [0.9.60] - 2026-12-13
+## [0.9.61] - 2026-12-13
 
 ### Added
 - Quick Open (Ctrl+P): find a file by name or by the text inside it, in one folder or with its subfolders; recent files first; `name:12` opens at a line.
@@ -19,21 +19,25 @@ section `## [<version>]` as the text of the GitHub release.
 
 ### Fixed
 - Converting a script with an unclosed quoted name that ends in a non-ASCII character no longer crashes. A new test sends random odd text into every text function.
-- Quick Open no longer waits for an offline network share when it opens; a text search for something like `error:404` searches all of it.
+- Quick Open no longer waits for an offline network share when it opens; a text search for something like `error:404` or `</div>` searches all of it.
+- A partly typed path lists the matches in that folder, and `~` is the home folder.
+- A file that fails to open does not stay in the recent files.
+- Follow mode reads a very large backlog in pieces; images in the Markdown preview load in the background.
 
 ### Security
 - Linux and macOS: backups of unsaved documents, session, settings, instance file and log are readable by the owner only.
 - Saving writes through a new temporary file with an unguessable name, so a prepared link cannot redirect it.
 - Releases are built with read-only repository access except for the publishing step, with actions pinned to a commit and without a build cache.
+- The single-instance port checks its token (now from the operating system's random numbers) before reading a message and limits waiting connections.
+- `curl` and the other system programs are started by their full path.
 
 ### Coming next
-1. **More hardening:** limits for the single-instance port, fixed path to `curl`, partial paths and `~` in Quick Open, follow mode for very large logs ([review](https://github.com/pascalgroner/pve-notepad/blob/main/docs/REVIEW.md)).
-2. **Tabs:** reopen a closed tab, drag to reorder, pinned tabs.
-3. **Find in files:** search all open tabs, replace in files, regular expressions in Quick Open.
-4. **Markdown live view:** formatting shown in the editor itself.
-5. **Markdown links and tables:** Ctrl+click on links, table size picker, hints on squiggles.
-6. **SQL conversion II:** `DATEDIFF`, variables, procedures, `UNPIVOT`, `OPENJSON`; then Oracle, MySQL, MariaDB and SQLite.
-7. **Packaging:** macOS app bundle, Linux AppImage, signed Windows installer.
+1. **Tabs:** reopen a closed tab, drag to reorder, pinned tabs.
+2. **Find in files:** search all open tabs, replace in files, regular expressions in Quick Open.
+3. **Markdown live view:** formatting shown in the editor itself.
+4. **Markdown links and tables:** Ctrl+click on links, table size picker, hints on squiggles.
+5. **SQL conversion II:** `DATEDIFF`, variables, procedures, `UNPIVOT`, `OPENJSON`; then Oracle, MySQL, MariaDB and SQLite.
+6. **Packaging:** macOS app bundle, Linux AppImage, signed Windows installer.
 
 The full plan is in [docs/PRD.md](https://github.com/pascalgroner/pve-notepad/blob/main/docs/PRD.md), section 6.
 

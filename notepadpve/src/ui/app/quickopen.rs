@@ -13,6 +13,13 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 #[cfg(test)]
 pub(super) const DEBOUNCE_FOR_TESTS: Duration = DEBOUNCE;
 
+/// A moment long enough ago to search at once. (The clock may be younger than the pause right
+/// after the computer started; then the search simply waits for it.)
+fn past() -> Instant {
+    let now = Instant::now();
+    now.checked_sub(DEBOUNCE).unwrap_or(now)
+}
+
 pub struct QuickOpen {
     pub(super) query: String,
     folder: PathBuf,
@@ -49,9 +56,15 @@ fn split_line(q: &str) -> (&str, Option<usize>) {
     }
 }
 
+/// `~/x` -> the home folder's `x`.
+fn in_home(typed: &str) -> Option<PathBuf> {
+    let rest = typed.strip_prefix("~/").or_else(|| typed.strip_prefix("~\\"))?;
+    Some(directories::BaseDirs::new()?.home_dir().join(rest))
+}
+
 /// An absolute path with `.` and `..` resolved by text (no access to the disk).
 fn normalize(base: &Path, typed: &str) -> PathBuf {
-    let joined = base.join(typed);
+    let joined = in_home(typed).unwrap_or_else(|| base.join(typed));
     let mut out = PathBuf::new();
     for c in std::path::absolute(&joined).unwrap_or(joined).components() {
         match c {
@@ -66,7 +79,7 @@ fn normalize(base: &Path, typed: &str) -> PathBuf {
 }
 
 fn looks_like_path(q: &str) -> bool {
-    q.contains(['/', '\\']) || q == ".." || q.starts_with('~')
+    q.contains(['/', '\\']) || q == ".."
 }
 
 fn folder_label(p: &Path) -> String {
@@ -120,7 +133,7 @@ impl App {
         let to_check = recent.iter().map(|p| (p.clone(), false)).chain(self.settings.favorite_folders.iter().map(|f| (PathBuf::from(f), true))).collect();
         let c = ctx.clone();
         let checks = check_paths(to_check, move || c.request_repaint());
-        let mut q = QuickOpen {
+        let q = QuickOpen {
             query: String::new(),
             folder,
             subfolders: self.settings.quick_open_subfolders,
@@ -129,14 +142,13 @@ impl App {
             hits: Vec::new(),
             sel: 0,
             scroll: true,
-            changed: Instant::now(),
+            changed: past(), // the first listing starts at once
             recent,
             missing: Vec::new(),
             checks,
             looked_up: String::new(),
             stopped: false,
         };
-        q.changed -= DEBOUNCE; // the first listing starts at once
         self.quick = Some(q);
     }
 
@@ -241,14 +253,15 @@ impl App {
         }
 
         // Typed folders: "D:\work\" or "..\" switch the folder.
-        if q.query != q.looked_up && (looks_like_path(&q.query) && q.query.ends_with(['/', '\\']) || q.query == "..") {
+        // In a text search everything typed is text to look for.
+        if !q.contents && q.query != q.looked_up && (looks_like_path(&q.query) && q.query.ends_with(['/', '\\']) || q.query == "..") {
             q.looked_up.clone_from(&q.query);
             let target = normalize(&q.folder, &q.query);
             if target.is_dir() {
                 q.folder = target;
                 q.query.clear();
                 q.looked_up.clear();
-                q.changed = Instant::now() - DEBOUNCE;
+                q.changed = past();
             }
         }
         // A `:12` suffix means a line only when searching names; in a text search it is text.
@@ -256,10 +269,18 @@ impl App {
         let name_part = name_part.to_owned();
 
         // (Re)start the search when the question changed and typing paused.
-        let wanted = Query { folder: q.folder.clone(), text: if looks_like_path(&name_part) { String::new() } else { name_part.clone() }, subfolders: q.subfolders, contents: q.contents };
+        // A partly typed path (`reports/inv`) lists the matches in its folder.
+        let is_path = !q.contents && looks_like_path(&name_part);
+        let partial = if is_path { name_part.rfind(['/', '\\']).map(|i| name_part.split_at(i + 1)) } else { None };
+        let (folder, text) = match partial {
+            Some((dir, name)) => (normalize(&q.folder, dir), name.to_owned()),
+            None => (q.folder.clone(), name_part.clone()),
+        };
+        let wanted = Query { folder, text, subfolders: q.subfolders, contents: q.contents };
         let current = q.search.as_ref().map(|s| &s.query);
         let blank_contents = q.contents && wanted.text.trim().is_empty();
-        if current != Some(&wanted) && !looks_like_path(&name_part) && !blank_contents {
+        let nothing = blank_contents || is_path && partial.is_none();
+        if current != Some(&wanted) && !nothing {
             if q.changed.elapsed() >= DEBOUNCE {
                 let c = ctx.clone();
                 q.search = Some(Search::start(wanted, move || c.request_repaint()));
@@ -270,7 +291,7 @@ impl App {
                 ctx.request_repaint_after(DEBOUNCE - q.changed.elapsed());
             }
         }
-        if blank_contents || looks_like_path(&name_part) {
+        if nothing {
             q.search = None;
             q.hits.clear();
         }
@@ -341,7 +362,7 @@ impl App {
             }
         }
         if tab {
-            if looks_like_path(&q.query) {
+            if !q.contents && looks_like_path(&q.query) {
                 q.query = complete_path(&q.folder, &q.query);
             } else if let Some(Row::Recent(p)) = rows.get(q.sel) {
                 q.query = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -352,7 +373,7 @@ impl App {
         }
         if enter || stay {
             // A typed file path opens directly; else the selected row.
-            let typed = looks_like_path(&name_part).then(|| normalize(&q.folder, &name_part)).filter(|p| p.is_file());
+            let typed = is_path.then(|| normalize(&q.folder, &name_part)).filter(|p| p.is_file());
             open = match (typed, rows.get(q.sel)) {
                 (Some(p), _) => Some((p, line, stay)),
                 (None, Some(Row::Recent(p))) if q.missing.contains(p) => {
@@ -457,7 +478,8 @@ impl App {
                             Row::Recent(p) => (p.clone(), p.parent().map_or_else(String::new, |d| d.display().to_string()), true),
                             Row::Hit(i) => {
                                 let h = &q.hits[*i];
-                                let rel = h.path.parent().and_then(|d| d.strip_prefix(&q.folder).ok()).map_or_else(String::new, |d| d.display().to_string());
+                                // Relative to the folder shown; the whole path for a typed one elsewhere.
+                                let rel = h.path.parent().map_or_else(String::new, |d| d.strip_prefix(&q.folder).unwrap_or(d).display().to_string());
                                 let detail = match h.line {
                                     Some(l) => format!("{}:{}  {}", rel, l + 1, h.snippet),
                                     None => rel,
@@ -578,7 +600,7 @@ impl App {
         if options_changed {
             self.settings.quick_open_subfolders = q.subfolders;
             self.settings.quick_open_contents = q.contents;
-            q.changed = Instant::now() - DEBOUNCE;
+            q.changed = past();
         }
         if pick_folder {
             if let Some(dir) = rfd::FileDialog::new().set_directory(&q.folder).pick_folder() {
@@ -587,7 +609,7 @@ impl App {
         }
         if let Some(dir) = switch_to {
             q.folder = dir;
-            q.changed = Instant::now() - DEBOUNCE;
+            q.changed = past();
             q.sel = 0;
             q.scroll = true;
         }

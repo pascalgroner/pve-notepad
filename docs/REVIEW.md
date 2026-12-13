@@ -21,22 +21,22 @@ only, 64 KB, 4 s) and the single-instance port on 127.0.0.1 with a random token.
 | FIX-4 | On Linux and macOS the program's own files had the default rights. | Backups folder `0700`; backups, session, settings, instance file and log `0600`. A copy of a restricted document is also private while it is written. |
 | FIX-5 | Saving used a fixed temporary file name and followed a link of that name. | `create_new` with a random name, retried on a clash. |
 | FIX-6 | Every release job had write rights, actions were pinned by tag, the release build used the shared cache. | Write rights for the release job only, `contents: read` elsewhere and in CI, actions pinned to commits, no cache in release builds. |
+| FIX-7 | The single-instance port read up to 256 MB before checking the token. | The token is checked first, within a few seconds; at most 64 connections wait for that. The message format is unchanged. |
+| FIX-8 | `curl` (also `reg`, `cmd`) was started by name. | Started by the full system path. |
+| FIX-9 | The token came from the standard library's hash seed. | 16 random bytes from the operating system. |
+| FIX-10 | A partial path listed nothing; `~` was not the home folder. | Lists the matches in that folder; `~/` expands. In a text search typed text is never taken as a path. |
+| FIX-11 | A file that failed to open stayed in the recent list. | Removed when the load fails. |
+| FIX-12 | Follow mode read all new data at once. | 4 MB per poll. |
+| FIX-13 | A clock subtraction could panic right after the computer started. | Checked. |
+| FIX-14 | Preview images were decoded on the UI thread. | Decoded on their own thread, one at a time. |
+| FIX-15 | A stopped search waits for an unreachable share to answer. | Accepted and noted in the specification (FIL-12). |
 
 ## Fix tasks
 
-All P1 tasks (FIX-2 to FIX-6) were fixed in 0.9.60. Priority: **P1** before the next release, **P2** in the next round, **P3** when the area is touched.
+FIX-2 to FIX-6 were fixed in 0.9.60, FIX-7 to FIX-15 in 0.9.61; FIX-16 waits for the libraries. Priority: **P1** before the next release, **P2** in the next round, **P3** when the area is touched.
 
 | Id | Prio | Area | Finding | Fix |
 | --- | --- | --- | --- | --- |
-| FIX-7 | P2 | Security | The single-instance port reads up to 256 MB before it checks the token, with one thread per connection. A local program can make the window use a lot of memory. | Read the first line with a small limit and check the token first; limit open connections. |
-| FIX-8 | P2 | Security | `curl` is started by name. If a `curl.exe` is placed beside a portable copy or early in `PATH`, it could run instead. | Use the system path (`%SystemRoot%\System32\curl.exe`, `/usr/bin/curl`). |
-| FIX-9 | P2 | Security | The instance token comes from the hash seed of the standard library. It is random per process but not meant as a secret. | Take 16 bytes from the operating system (`BCryptGenRandom`, `/dev/urandom`), no new dependency. |
-| FIX-10 | P2 | Quick Open | A typed partial path (`reports/inv`) lists nothing until Tab; `~` is not the home folder. | List the matches in that folder; expand `~`. |
-| FIX-11 | P2 | Quick Open | A file enters the recent list before it has loaded, so a file that fails to open is listed too. | Note it after a successful load. |
-| FIX-12 | P2 | Follow mode | A log that grew by gigabytes between two polls is read in one piece. | Read at most a few megabytes per poll. |
-| FIX-13 | P3 | Quick Open | `Instant - 150 ms` can panic right after the computer starts. | `checked_sub`. |
-| FIX-14 | P3 | Preview | Images are decoded on the UI thread (up to 20 MB), which can stutter once. | Decode in the background. |
-| FIX-15 | P3 | Quick Open | A search stopped while the system waits for an unreachable share keeps its thread until the call returns. | Accept; note in the docs. |
 | FIX-16 | P3 | Dependencies | `bincode`, `ttf-parser`, `zvariant`, `zvariant_derive`, `zbus_names` (through the GUI toolkit and the file dialog) are unmaintained; no fix exists. | Watch at each toolkit update. |
 
 ## Checks only the owner can do

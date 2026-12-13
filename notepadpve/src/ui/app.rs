@@ -949,7 +949,10 @@ impl App {
         for (id, msg) in failed {
             if let Some(i) = self.index_of(id) {
                 // A failed first load leaves an empty path-less tab; drop it.
-                self.tabs[i].path = None;
+                if let Some(p) = self.tabs[i].path.take() {
+                    // A file that could not be opened does not stay in the recent files.
+                    self.settings.recent_files.retain(|f| Path::new(f) != p);
+                }
                 if self.tabs[i].view.editor.is_empty() {
                     self.close_tab(i);
                 }

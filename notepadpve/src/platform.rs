@@ -63,12 +63,45 @@ pub fn registry_commands(exe: &str, register: bool) -> Vec<Vec<String>> {
     v
 }
 
+/// A program that ships with the system, by its full path, so a file of the same name beside
+/// this program or early in `PATH` is never started instead.
+#[cfg(windows)]
+pub fn system_tool(name: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from);
+    root.join("System32").join(format!("{name}.exe"))
+}
+
+#[cfg(not(windows))]
+pub fn system_tool(name: &str) -> std::path::PathBuf {
+    let dirs = ["/usr/bin", "/bin", "/usr/local/bin"];
+    let found = dirs.iter().map(|d| std::path::Path::new(d).join(name)).find(|p| p.is_file());
+    found.unwrap_or_else(|| std::path::Path::new(dirs[0]).join(name))
+}
+
+/// Random bytes from the operating system, fit for a secret.
+#[cfg(windows)]
+pub fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(algorithm: *mut std::ffi::c_void, buffer: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    const USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    // SAFETY: pointer and length describe `buf`; with this flag no algorithm handle is passed.
+    let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, USE_SYSTEM_PREFERRED_RNG) };
+    if status == 0 { Ok(()) } else { Err(std::io::Error::other("the system gave no random numbers")) }
+}
+
+#[cfg(not(windows))]
+pub fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, buf)
+}
+
 /// Register (or unregister) the file types for the current user. Windows only.
 #[cfg(windows)]
 pub fn set_file_association(register: bool) -> std::io::Result<()> {
     let exe = std::env::current_exe()?.to_string_lossy().into_owned();
     for args in registry_commands(&exe, register) {
-        let out = std::process::Command::new("reg").args(&args).output()?;
+        let out = std::process::Command::new(system_tool("reg")).args(&args).output()?;
         // Deleting something that is not there is fine when unregistering.
         if register && !out.status.success() {
             return Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned()));
@@ -76,7 +109,7 @@ pub fn set_file_association(register: bool) -> std::io::Result<()> {
     }
     if register {
         // Let Explorer pick up the new association, then show the Default apps page.
-        let _ = std::process::Command::new("cmd").args(["/c", "start", "", "ms-settings:defaultapps"]).spawn();
+        let _ = std::process::Command::new(system_tool("cmd")).args(["/c", "start", "", "ms-settings:defaultapps"]).spawn();
     }
     Ok(())
 }
@@ -118,6 +151,15 @@ pub fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr5_system_tools_by_full_path_and_random_bytes() {
+        assert!(system_tool("curl").is_absolute() && system_tool("curl").is_file());
+        let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
+        random_bytes(&mut a).unwrap();
+        random_bytes(&mut b).unwrap();
+        assert!(a != b && a != [0u8; 16]);
+    }
 
     #[test]
     fn register_covers_every_extension_and_quotes_the_path() {

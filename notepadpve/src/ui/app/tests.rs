@@ -833,6 +833,12 @@ fn md8_images_are_local_only() {
     image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 0, 0, 255])).save(h.path("pic a.png")).unwrap();
     h.screen();
     h.key(Key::U, cmd_shift());
+    for _ in 0..400 {
+        if !h.screen().contains("loading…") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let s = h.screen();
     assert!(!s.contains("Image: ok"), "the local image is drawn:\n{s}");
     assert!(s.contains("Image: gone\nfile not found"), "{s}");
@@ -1144,6 +1150,44 @@ fn fil11_gone_files_and_favourites_are_listed_and_marked() {
     h.key(Key::Enter, Modifiers::NONE);
     assert!(h.app.quick.is_some());
     assert_eq!(h.name(), "here.txt");
+}
+
+#[test]
+fn fil10_a_partly_typed_path_lists_that_folder() {
+    let mut h = Harness::with_files(&[("start.txt", b"x")]);
+    fs::create_dir_all(h.path("reports")).unwrap();
+    fs::write(h.path("reports/inventory.csv"), "a").unwrap();
+    fs::write(h.path("reports/other.csv"), "a").unwrap();
+    h.key(Key::P, Modifiers::COMMAND);
+    h.type_text("reports/inv");
+    wait_for(&mut h, |h| h.app.quick.as_ref().is_some_and(|q| q.search.as_ref().is_some_and(|s| s.query.text == "inv" && s.done()) && q.hits.len() == 1));
+    h.key(Key::Enter, Modifiers::NONE);
+    h.settle();
+    assert_eq!(h.name(), "inventory.csv");
+}
+
+#[test]
+fn fil11_a_file_that_fails_to_open_leaves_the_recent_files() {
+    let mut h = Harness::with_files(&[("start.txt", b"x")]);
+    let locked = h.path("locked.txt");
+    fs::write(&locked, "secret").unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    let _hold = {
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        options.open(&locked).unwrap()
+    };
+    #[cfg(unix)]
+    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+    if cfg!(unix) && options.open(&locked).is_ok() {
+        return; // run as root: the file cannot be locked away
+    }
+    let ctx = h.ctx.clone();
+    h.app.open_paths(&ctx, vec![locked]);
+    h.settle();
+    assert!(!h.app.settings.recent_files.iter().any(|f| f.ends_with("locked.txt")), "{:?}", h.app.settings.recent_files);
+    assert!(h.app.settings.recent_files[0].ends_with("start.txt"));
 }
 
 #[test]

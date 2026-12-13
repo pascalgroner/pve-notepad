@@ -8,8 +8,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,8 @@ use crate::core::fileio::atomic_write_private;
 const FILE: &str = "notepadpve.instance";
 /// Largest accepted request (piped stdin text included).
 const MAX_MESSAGE: u64 = 256 << 20;
+/// Connections that have not shown the token yet; further ones are closed at once.
+const MAX_PENDING: usize = 64;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -43,14 +46,10 @@ pub struct Server {
     token: String,
 }
 
-fn token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let s = std::collections::hash_map::RandomState::new();
-    let mut a = s.build_hasher();
-    a.write_u32(std::process::id());
-    let mut b = std::collections::hash_map::RandomState::new().build_hasher();
-    b.write_u8(1);
-    format!("{:016x}{:016x}", a.finish(), b.finish())
+fn token() -> std::io::Result<String> {
+    let mut bytes = [0u8; 16];
+    crate::platform::random_bytes(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl Server {
@@ -58,33 +57,61 @@ impl Server {
     pub fn start(dir: &Path, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Server> {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
         let port = listener.local_addr()?.port();
-        let token = token();
+        let token = token()?;
         let lock = dir.join(FILE);
         atomic_write_private(&lock, format!("{port}\n{token}\n").as_bytes())?;
         let (tx, rx) = mpsc::channel();
-        let wake = std::sync::Arc::new(wake);
+        let wake = Arc::new(wake);
+        let pending = Arc::new(AtomicUsize::new(0));
         let tok = token.clone();
         std::thread::Builder::new().name("instance-listener".into()).spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (tx, tok, wake) = (tx.clone(), tok.clone(), wake.clone());
-                let _ = std::thread::Builder::new().name("instance-client".into()).spawn(move || serve(stream, &tok, tx, &*wake));
+                if pending.load(Ordering::SeqCst) >= MAX_PENDING {
+                    continue;
+                }
+                pending.fetch_add(1, Ordering::SeqCst);
+                let (tx, tok, wake, waiting) = (tx.clone(), tok.clone(), wake.clone(), pending.clone());
+                let spawned = std::thread::Builder::new().name("instance-client".into()).spawn(move || {
+                    let mut stream = stream;
+                    // Serde writes the token first: check it before the message is taken in.
+                    let head = format!("{{\"token\":\"{tok}\",");
+                    let known = starts_with(&mut stream, head.as_bytes());
+                    waiting.fetch_sub(1, Ordering::SeqCst);
+                    if known {
+                        serve(stream, head, tx, &*wake);
+                    }
+                });
+                if spawned.is_err() {
+                    pending.fetch_sub(1, Ordering::SeqCst);
+                }
             }
         })?;
         Ok(Server { rx, lock, token })
     }
 }
 
-fn serve(mut stream: TcpStream, token: &str, tx: mpsc::Sender<Request>, wake: &(dyn Fn() + Send + Sync)) {
+/// Does the connection start with `expected`? It gets a few seconds to say so.
+fn starts_with(stream: &mut TcpStream, expected: &[u8]) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut line = String::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got = vec![0u8; expected.len()];
+    let mut n = 0;
+    while n < got.len() {
+        match stream.read(&mut got[n..]) {
+            Ok(m) if m > 0 && Instant::now() < deadline => n += m,
+            _ => return false,
+        }
+    }
+    got == expected
+}
+
+/// Read the rest of the message of a client that showed the token, and pass it to the window.
+fn serve(mut stream: TcpStream, mut line: String, tx: mpsc::Sender<Request>, wake: &(dyn Fn() + Send + Sync)) {
     let Ok(clone) = stream.try_clone() else { return };
     if BufReader::new(clone.take(MAX_MESSAGE)).read_line(&mut line).is_err() {
         return;
     }
     let Ok(msg) = serde_json::from_str::<Message>(line.trim()) else { return };
-    if msg.token != token {
-        return;
-    }
     let (done_tx, done_rx) = mpsc::channel();
     if tx.send(Request { targets: msg.targets, stdin: msg.stdin, wait: msg.wait, done: done_tx }).is_err() {
         return;
@@ -184,5 +211,22 @@ mod tests {
         let m = Message { token: "wrong".into(), targets: vec![], stdin: None, wait: false };
         writeln!(s, "{}", serde_json::to_string(&m).unwrap()).unwrap();
         assert!(server.rx.recv_timeout(Duration::from_millis(400)).is_err());
+    }
+
+    #[test]
+    fn nfr5_a_stranger_is_cut_off_before_its_message_is_read() {
+        let d = dir();
+        let _server = Server::start(&d, || {}).unwrap();
+        let info = std::fs::read_to_string(d.join(FILE)).unwrap();
+        let mut lines = info.lines();
+        let port: u16 = lines.next().unwrap().parse().unwrap();
+        assert_eq!(lines.next().unwrap().len(), 32);
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(&[b'x'; 100]).unwrap();
+        // Closed (end of stream or reset) without waiting for the end of a line.
+        let started = Instant::now();
+        assert!(!matches!(s.read(&mut [0u8; 8]), Ok(n) if n > 0));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
