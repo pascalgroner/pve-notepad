@@ -664,6 +664,15 @@ mod tests {
     }
 
     #[test]
+    fn inline_marker_with_the_caret_at_the_end_of_the_text() {
+        for text in ["", "word", "word\n", "a - "] {
+            let mut e = ed(text);
+            e.move_to(e.len(), false);
+            e.md_wrap("**", "**");
+        }
+    }
+
+    #[test]
     fn lint_fixes_apply_as_one_undo_step() {
         let mut e = ed("# A\n\n### C\n\n```\ncode");
         let lines = e.md_lines();

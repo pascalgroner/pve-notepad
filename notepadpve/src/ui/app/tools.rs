@@ -87,7 +87,7 @@ impl App {
 
     pub(super) fn clean_action(&mut self, op: Clean, ctx: &egui::Context) {
         if self.preview_mode(ctx) == "preview" {
-            return self.say("Switch to the source to edit (Ctrl+Shift+U)");
+            return self.say(crate::ui::keys("Switch to the source to edit (Ctrl+Shift+U)"));
         }
         let sql = self.active_is_sql();
         if let Some((l1, l2, lines)) = self.tool_lines() {
@@ -98,7 +98,7 @@ impl App {
 
     pub(super) fn sql_action(&mut self, cmd: Sql, ctx: &egui::Context) {
         if self.preview_mode(ctx) == "preview" {
-            return self.say("Switch to the source to edit (Ctrl+Shift+U)");
+            return self.say(crate::ui::keys("Switch to the source to edit (Ctrl+Shift+U)"));
         }
         let d = self.dialect(self.active);
         let Some((l1, l2, lines)) = self.tool_lines() else { return };

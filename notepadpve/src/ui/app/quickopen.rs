@@ -204,7 +204,7 @@ impl App {
                 self.open_paths(ctx, vec![p]);
             } else {
                 self.settings.recent_files.retain(|f| Path::new(f) != p);
-                self.say(format!("{}: file not found, removed from the recent files", p.display()));
+                self.fail(format!("{}: file not found, removed from the recent files", p.display()));
             }
         }
         if let Some(dir) = open_in {
@@ -334,7 +334,7 @@ impl App {
             esc = i.consume_key(Modifiers::NONE, Key::Escape);
             tab = i.consume_key(Modifiers::NONE, Key::Tab);
             for (n, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9].iter().enumerate() {
-                if i.consume_key(Modifiers::ALT, *k) {
+                if i.consume_key(super::alt_command(), *k) {
                     fav_key = Some(n);
                 }
             }
@@ -377,7 +377,7 @@ impl App {
             open = match (typed, rows.get(q.sel)) {
                 (Some(p), _) => Some((p, line, stay)),
                 (None, Some(Row::Recent(p))) if q.missing.contains(p) => {
-                    self.say(format!("{}: file not found", p.display()));
+                    self.fail(format!("{}: file not found", p.display()));
                     None
                 }
                 (None, Some(Row::Recent(p))) => Some((p.clone(), line, stay)),
@@ -450,7 +450,7 @@ impl App {
                             let ok = !q.missing.iter().any(|m| same_path(f, m));
                             let here = same_path(f, &q.folder);
                             let label = folder_label(Path::new(f));
-                            let key = if n < 9 { format!("  (Alt+{})", n + 1) } else { String::new() };
+                            let key = if n < 9 { format!("  ({})", crate::ui::keys(&format!("Alt+{}", n + 1))) } else { String::new() };
                             let tip = if ok { format!("{f}{key}") } else { format!("{f}\nFolder not found") };
                             let r = ui.add_enabled(ok, egui::Button::new(label).selected(here).small()).on_hover_text(tip);
                             if r.clicked() {
@@ -530,7 +530,7 @@ impl App {
                         if s.on_hover_text(tip).clicked() {
                             star = Some(dir);
                         } else if resp.clicked() && gone {
-                            self.say(format!("{}: file not found", path.display()));
+                            self.fail(format!("{}: file not found", path.display()));
                         } else if resp.clicked() {
                             let found = if let Row::Hit(i) = item { q.hits[*i].line.map(|l| l + 1) } else { None };
                             open = Some((path.clone(), found.or(line), false));
@@ -577,7 +577,7 @@ impl App {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Browse…").on_hover_text("System Open dialog (Ctrl+O)").clicked() {
+                        if ui.small_button("Browse…").on_hover_text(crate::ui::keys("System Open dialog (Ctrl+O)")).clicked() {
                             close = true;
                             pick_folder = false;
                             open = None;
@@ -585,7 +585,7 @@ impl App {
                         }
                     });
                 });
-                ui.weak(egui::RichText::new("Enter open · Ctrl+Enter open and stay · Tab complete · Alt+1…9 favourites · Esc stop, close").small());
+                ui.weak(egui::RichText::new(crate::ui::keys("Enter open · Ctrl+Enter open and stay · Tab complete · Alt+1…9 favourites · Esc stop, close")).small());
             });
         });
         // A click outside closes the panel.

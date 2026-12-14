@@ -552,19 +552,21 @@ impl EditorView {
             // Bookmarks get a narrow margin of their own; it appears with the first bookmark.
             let mark_w = if self.editor.bookmarks.is_empty() { 0.0 } else { 16.0 };
             let gutter = numbers_w + mark_w + fold_w;
+            // Room between the window edge (or the numbers and fold marks) and the text.
+            let pad = if gutter > 0.0 { 8.0 } else { 16.0 };
             let char_w = ui.fonts(|f| f.glyph_width(&font, '0')).max(1.0);
             self.wrap_cols = if self.wrap && !self.column_mode && self.editor.column.is_none() && self.editor.len() <= WRAP_MAX_CHARS {
-                (((viewport.width() - gutter - 16.0) / char_w).floor().max(0.0) as usize).max(8)
+                (((viewport.width() - gutter - pad - 16.0) / char_w).floor().max(0.0) as usize).max(8)
             } else {
                 0
             };
             self.map_on = self.wrap_cols > 0 || (self.folds_in_effect() && !self.editor.folds.is_empty());
             self.ensure_wrap();
             let total_rows = self.total_rows();
-            let width = if self.wrap_on() { viewport.width() } else { (self.content_width + gutter).max(viewport.width()) };
+            let width = if self.wrap_on() { viewport.width() } else { (self.content_width + gutter + pad).max(viewport.width()) };
             let size = Vec2::new(width, row_h * total_rows as f32 + viewport.height() * 0.5);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-            let origin = Pos2::new(rect.min.x + gutter, rect.min.y);
+            let origin = Pos2::new(rect.min.x + gutter + pad, rect.min.y);
             let first = ((viewport.min.y / row_h).floor().max(0.0)) as usize;
             self.top_line = self.row_meta(first.min(total_rows - 1)).0;
             if let Some(line) = self.scroll_line.take() {
@@ -1158,7 +1160,9 @@ impl EditorView {
                         }
                         continue;
                     }
-                    if shift && modifiers.alt && !cmd {
+                    let mac = crate::ui::MAC;
+                    // Column selection: Alt+Shift+arrows; on macOS those select words, so add Control.
+                    if shift && modifiers.alt && !cmd && (!mac || modifiers.ctrl) {
                         let (dl, dc) = match key {
                             Key::ArrowLeft => (0, -1),
                             Key::ArrowRight => (0, 1),
@@ -1206,6 +1210,25 @@ impl EditorView {
                     match key {
                         Key::Escape if !cmd && !shift => self.editor.unselect(),
                         Key::Insert if !cmd && !shift => self.editor.overwrite = !self.editor.overwrite,
+                        // macOS text keys: Option moves by word and moves lines, Cmd goes to the ends.
+                        Key::ArrowUp if mac && modifiers.alt && !shift => {
+                            self.editor.move_lines(true);
+                        }
+                        Key::ArrowDown if mac && modifiers.alt && !shift => {
+                            self.editor.move_lines(false);
+                        }
+                        Key::ArrowLeft if mac && modifiers.alt => self.editor.move_word_left(shift),
+                        Key::ArrowRight if mac && modifiers.alt => self.editor.move_word_right(shift),
+                        Key::Backspace if mac && modifiers.alt => self.editor.delete_word_left(),
+                        Key::Delete if mac && modifiers.alt => self.editor.delete_word_right(),
+                        Key::ArrowLeft if mac && cmd && self.wrap_on() => self.move_row_edge(true, shift),
+                        Key::ArrowRight if mac && cmd && self.wrap_on() => self.move_row_edge(false, shift),
+                        Key::ArrowLeft if mac && cmd => self.editor.move_home(shift),
+                        Key::ArrowRight if mac && cmd => self.editor.move_end(shift),
+                        Key::ArrowUp if mac && cmd => self.editor.move_to(0, shift),
+                        Key::ArrowDown if mac && cmd => self.editor.move_to(self.editor.len(), shift),
+                        Key::Backspace if mac && cmd => self.editor.delete_to_line_start(),
+                        Key::Delete if mac && cmd => self.editor.delete_to_line_end(),
                         Key::Backspace if cmd && shift => self.editor.delete_to_line_start(),
                         Key::Delete if cmd && shift => self.editor.delete_to_line_end(),
                         Key::ArrowUp if cmd && shift => {
@@ -1316,6 +1339,26 @@ mod tests {
         assert_eq!(view.editor.text(), "XYne\ntwo\nthree");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_text_keys_move_by_word_line_and_document() {
+        let ctx = crate::ui::app::test_ctx();
+        let mut view = EditorView::new(Editor::with_text("one two\nthree"));
+        frame(&ctx, &mut view, vec![]);
+        frame(&ctx, &mut view, vec![key(Key::ArrowRight, Modifiers::COMMAND)]);
+        assert_eq!(view.editor.sel.head, 7, "Cmd+Right: end of line");
+        frame(&ctx, &mut view, vec![key(Key::ArrowLeft, Modifiers::ALT)]);
+        assert_eq!(view.editor.sel.head, 4, "Option+Left: word");
+        frame(&ctx, &mut view, vec![key(Key::ArrowDown, Modifiers::COMMAND)]);
+        assert_eq!(view.editor.sel.head, 13, "Cmd+Down: end of document");
+        frame(&ctx, &mut view, vec![key(Key::Backspace, Modifiers::COMMAND)]);
+        assert_eq!(view.editor.text(), "one two\n", "Cmd+Backspace: to line start");
+        let mut view = EditorView::new(Editor::with_text("a\nb\nc"));
+        frame(&ctx, &mut view, vec![]);
+        frame(&ctx, &mut view, vec![key(Key::ArrowDown, Modifiers::ALT)]);
+        assert_eq!(view.editor.text(), "b\na\nc", "Option+Down moves the line");
+    }
+
     #[test]
     fn complete_word_lists_candidates_and_accepts_with_enter() {
         let ctx = crate::ui::app::test_ctx();
@@ -1364,7 +1407,7 @@ mod tests {
         assert_eq!(with_z, rows.1 - rows.0 + 1, "{text:?}");
         frame(&ctx, &mut view, vec![key(Key::Backspace, Modifiers::NONE)]);
         assert!(!view.editor.text().contains('Z'));
-        let alt_shift = Modifiers { alt: true, shift: true, ..Default::default() };
+        let alt_shift = Modifiers { alt: true, shift: true, ctrl: crate::ui::MAC, ..Default::default() };
         frame(&ctx, &mut view, vec![key(Key::ArrowDown, alt_shift), key(Key::ArrowRight, alt_shift)]);
         frame(&ctx, &mut view, vec![Event::Paste("1\n2".into()), key(Key::Escape, Modifiers::NONE)]);
         assert!(view.editor.column.is_none());
@@ -1408,7 +1451,7 @@ mod tests {
         let ctx = crate::ui::app::test_ctx();
         let mut view = EditorView::new(Editor::with_text("abcd\nabcd\nabcd"));
         frame(&ctx, &mut view, vec![]);
-        let alt_shift = Modifiers { alt: true, shift: true, ..Default::default() };
+        let alt_shift = Modifiers { alt: true, shift: true, ctrl: crate::ui::MAC, ..Default::default() };
         view.editor.move_to(1, false);
         frame(&ctx, &mut view, vec![key(Key::ArrowDown, alt_shift), key(Key::ArrowDown, alt_shift)]);
         assert!(view.editor.column.is_some());

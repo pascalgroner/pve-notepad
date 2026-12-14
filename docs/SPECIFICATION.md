@@ -2,7 +2,30 @@
 
 Companion of [PRD.md](PRD.md). Requirement ids (`FIL-3`, `MD-12`, ...) are stable and used by the tests and the
 manual checklist. "Shall" = required for 1.0 and implemented in 0.9.x; section 12 lists what is requested for later.
-Key labels use `Ctrl`; on macOS read `Cmd` (and `Option` for `Alt`).
+Key names here use `Ctrl`; on macOS read `Cmd` (and `Option` for `Alt`), and the app shows the macOS names there.
+
+### Keys that differ on macOS
+
+| Command | Windows / Linux | macOS | Why |
+| --- | --- | --- | --- |
+| Replace | Ctrl+H | Cmd+Option+F | Cmd+H hides the app |
+| Toggle all folds | Ctrl+Alt+F | Cmd+Option+Shift+F | taken by Replace |
+| Go to line | Ctrl+G | Cmd+L | Cmd+G finds again |
+| Find next / previous | F3 / Shift+F3 | Cmd+G / Cmd+Shift+G (F3 works too) | platform habit |
+| Redo | Ctrl+Y, Ctrl+Shift+Z | Cmd+Shift+Z (Cmd+Y works too) | platform habit |
+| Move line up / down | Ctrl+Shift+Up / Down | Option+Up / Down | Cmd+Shift+arrows select to the ends |
+| Word left / right, delete word | Ctrl+arrows, Ctrl+Backspace / Delete | Option+arrows, Option+Backspace / Delete | platform habit |
+| Line start / end, document start / end | Home / End, Ctrl+Home / End | Cmd+Left / Right, Cmd+Up / Down | platform habit |
+| Delete to line start / end | Ctrl+Shift+Backspace / Delete | Cmd+Backspace / Delete | platform habit |
+| Switch tabs, jump to tab | Ctrl+Tab, Alt+1..9 | Control+Tab, Control+1..9 | Cmd+Tab belongs to the system, Option types characters |
+| Modify, align, enclose, tag, column mode, wrap | Alt+M, J, Q, X, C, Z | Control+M, J, Q, X, C, Z | Option types characters |
+| Column selection by keyboard | Alt+Shift+arrows | Control+Option+Shift+arrows | Option+Shift+arrows select words |
+| Markdown blockquote | Ctrl+Shift+Q | Cmd+Shift+B | Cmd+Shift+Q logs out |
+| Markdown strikethrough | Alt+Shift+5 | Cmd+Option+5 | Option types characters |
+| Markdown footnote | Ctrl+Alt+F | Cmd+Option+N | taken by Replace |
+| Markdown table: format, row below, delete row, column right | Alt+Shift+F, Alt+Down, Alt+Shift+Backspace, Alt+Right | Control+Option+F, Down, Backspace, Right | Option+arrows move by word |
+
+The line comment is Ctrl+/ (Cmd+/); Ctrl+Q also works on Windows and Linux. On Mac laptops the F keys need the Fn key.
 
 ## 1. Architecture
 
@@ -21,8 +44,8 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 - **FIL-1 Open.** File dialog, drag and drop (many files, each in its own tab), command line, standard input (`-`). A file already open is activated, not opened twice. The first opened file replaces an empty, unmodified Untitled tab.
 - **FIL-2 Large files.** Loading runs on a worker thread with a progress bar; the view is virtualised. Target: 100 MB in about one second, scrolling at the display rate.
 - **FIL-3 Encoding detection.** Layers, first decisive wins: byte-order mark; user choice (Reload as); tags in the first and last 512 bytes (`coding:`, `encoding=`, `charset=`, XML declaration); strict UTF-8 validity; UTF-16 without BOM (NUL pattern); statistical detection; the default encoding (UTF-8). Pure ASCII is UTF-8. The status bar shows the encoding and, when it was not obvious, how it was decided (BOM, tag, guessed).
-- **FIL-4 Encodings.** All encodings of the `encoding_rs` set. Menu Encoding: reload as, save with encoding, UTF-8 with BOM. Characters that the target encoding cannot hold are reported before anything is written.
-- **FIL-5 Line endings.** LF, CRLF and CR are preserved exactly, mixed files stay mixed. Enter inserts the document's own ending (new documents: the platform default). Encoding menu > Convert line endings converts the whole document in one undo step. The status bar shows the ending, and flags mixed files.
+- **FIL-4 Encodings.** All encodings of the `encoding_rs` set. File menu: reload as, save with encoding, UTF-8 with BOM. Characters that the target encoding cannot hold are reported before anything is written.
+- **FIL-5 Line endings.** LF, CRLF and CR are preserved exactly, mixed files stay mixed. Enter inserts the document's own ending (new documents: the platform default). File menu > Convert line endings converts the whole document in one undo step. The status bar shows the ending, and flags mixed files.
 - **FIL-6 Save.** Atomic: write a temporary file next to the target, flush, replace. A failed save leaves the original untouched. Save, Save As, close prompts (Save / Don't save / Cancel) for a dirty tab.
 - **FIL-7 File watching.** Setting `file_watch`: `ask` (banner "changed on disk" with Reload / Ignore), `auto` (silent reload of clean files, banner for dirty ones), `off`. A deleted file is marked in the tab.
 - **FIL-8 Follow mode.** Toggle (Ctrl+Shift+F): appends of another process are shown and the view sticks to the end. At most 4 MB are read per poll; a larger backlog is caught up. Mutually exclusive with column mode.
@@ -35,10 +58,10 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 
 - **TAB-1 Tabs.** One window with a tab strip above the menu; new tab right of the active tab; dirty dot, tooltip with the full path; the strip scrolls and keeps the active tab in view.
 - **TAB-2 Switching.** Ctrl+Tab / Ctrl+Shift+Tab in most-recently-used order; Alt+1..9 jump to a tab; middle click closes; context menu: Close, Close Others, Close to the Right, Copy Path, Copy File Name. Closing the last tab leaves one empty tab.
-- **TAB-3 Backups and closing.** Unsaved tabs (including Untitled) are written to backup files 3 s after the last edit (at most every 30 s while typing, settings `backup_delay_ms`, `backup_max_interval_s`), on a worker thread, so a crash, kill or shutdown loses nothing. Setting `ask_on_close` (default on): closing a tab or the app with changed documents asks Save / Don't save / Cancel; "Don't save" drops the changes, the open files come back at the next start. Off (hot exit): closing the app writes the backups and shows no prompt; closing one tab still asks. A document whose text equals the saved text again (typed and deleted, changed back) counts as unchanged. Backups are atomic; a damaged backup is skipped with a message. Documents above 128 Mi characters are excluded and use the normal prompt.
-- **TAB-4 Restore.** At start the previous session is restored: tab order, active tab, caret and scroll, language, encoding and line ending, dirty state. If a file changed on disk after the backup, the tab shows a banner: Keep my version / Reload from disk / Save mine as. After a crash the notice says so. File menu > Clear hot-exit backups removes all backups. Setting `restore_session`.
-- **TAB-5 Single instance.** Setting `single_instance` (default on): a second start hands its files to the running window and exits; `-N/--new-instance` opens a separate window; `--wait` works across instances.
-- **TAB-6 Storage.** Settings, log and backups live next to the executable when that folder is writable (portable), otherwise in the user's data folder; `NOTEPADPVE_HOME` overrides.
+- **TAB-3 Backups and closing.** Unsaved tabs (including Untitled) are written to backup files 3 s after the last edit (at most every 30 s while typing, settings `backup_delay_ms`, `backup_max_interval_s`), on a worker thread, so a crash, kill or shutdown loses nothing. Setting `ask_on_close` (default on): closing a tab or the app with changed documents asks Save / Don't save / Cancel; "Don't save" drops the changes, the open files come back at the next start. Off (hot exit): closing the app writes the backups and shows no prompt; closing one tab still asks. A window whose text the next start would not restore (TAB-4 off, TAB-5 own folder) asks in either case. Quitting on macOS (menu, Cmd+Q, Dock, logout) counts as closing the app: with something to ask, the quit is held back and the prompt shows (this cancels a logout); without, the session is saved on the way out. A document whose text equals the saved text again (typed and deleted, changed back) counts as unchanged. Backups are atomic; a backup that cannot be read is skipped and kept as `hot_exit/damaged-<id>.txt`, named in the status message, until Clear hot-exit backups. Documents above 128 Mi characters are excluded and use the normal prompt.
+- **TAB-4 Restore.** At start the previous session is restored: tab order, active tab, caret and scroll, language, encoding and line ending, dirty state. If a file changed on disk after the backup, the tab shows a banner: Keep my version / Reload from disk / Save mine as. After a crash the notice says so. File menu > Clear hot-exit backups removes this window's backups and left-over ones, never those of a running window. Setting `restore_session`; with it off, or with `--no-restore`, the saved session is neither restored nor touched and comes back at a later start that restores. A session file that cannot be read (damaged, newer version) is not written over.
+- **TAB-5 Single instance.** Setting `single_instance` (default on): a second start hands its files to the running window and exits; `-N/--new-instance` opens a separate window; `--wait` works across instances. The saved session belongs to one window at a time, the one that restored it (held by a lock on `hot_exit/session.lock`). Every other window (`-N`, `--no-restore`, `restore_session` off, a second window while the first runs, an unreadable session file) backs up into its own folder `hot_exit/window-*`: it asks before closing with changes and removes the folder when it ends with nothing unsaved. Unsaved text left there (crash, kill, logout) is added to the session by the next start that restores; folders of running windows are left alone.
+- **TAB-6 Storage.** Settings, log and backups live next to the executable when that folder is writable (portable), otherwise in the user's data folder. A program inside a macOS app bundle (`*.app/Contents/MacOS`) always uses the user's data folder, so the bundle's signature stays valid and replacing the app keeps the data; `NOTEPADPVE_HOME` overrides.
 
 ## 4. Editing (EDT)
 
@@ -47,7 +70,7 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 - **EDT-3 Clipboard.** Cut, copy, paste; Copy Add (append to the clipboard); Paste as Plain Text; Paste from History (recent copies made in the app); Clear Clipboard.
 - **EDT-4 Lines.** Duplicate, delete, move up/down, join, indent/unindent (Tab/Shift+Tab with selection), trim trailing whitespace, compress whitespace, remove blank lines, merge blank lines, strip first/last character, pad with spaces, tabify/untabify, remove duplicate lines.
 - **EDT-5 Case and text.** Uppercase, lowercase, invert, title case, sentence case; URL encode/decode, C-escape/unescape, character to hex and back, increase/decrease number.
-- **EDT-6 Comments and enclosure.** Toggle line comment (Ctrl+Q) and block comment per language; Enclose Selection With (presets and own text), Insert Tag (Alt+X).
+- **EDT-6 Comments and enclosure.** Toggle line comment (Ctrl+/) and block comment per language; Enclose Selection With (presets and own text), Insert Tag (Alt+X).
 - **EDT-7 Complete word.** Ctrl+Enter completes the word at the caret from words in the document (in Markdown a task line toggles its checkbox instead).
 - **EDT-8 Modify, align, wrap, sort.** Modify Lines (prefix/suffix with numbering placeholders `$(I)`, `$(0I)`, `$(N)`, `$(L)`), Align Lines (modes in the dialog), Wrap to Column, Sort (ascending, descending, natural ascending/descending) and Remove Duplicate Lines.
 - **EDT-9 Bookmarks.** Toggle (Ctrl+F2), next (F2), previous (Shift+F2), clear all; shown in the margin.
@@ -123,13 +146,14 @@ Code blocks, indented code and code spans are never scanned.
 
 ## 8. Application shell (APP)
 
-- **APP-1 Menus.** File, Edit, Lines, Bookmarks, Manipulation, Formatting, Sort, Column, Markdown or SQL (by file type), Language, Encoding, View, Help. Each topic has its own recognisably named menu; right-aligned shortcuts; the File menu starts with the command palette and ends with About and Exit.
+- **APP-1 Menus.** File, Edit, Lines, Bookmarks, Manipulation, Formatting, Sort, Column, Markdown or SQL (by file type), Language, View, Help. Each topic has its own recognisably named menu; right-aligned shortcuts; the File menu starts with the command palette, holds Reload as, Save with encoding and Convert line endings below Open Recent, and ends with About and Exit.
 - **APP-10 Tools by file type.** The Markdown menu and formatting bar show for Markdown tabs, the SQL menu and action bar for SQL tabs (`.sql`, `.ddl`, `.dml`, `.tsql`, `.pgsql`, `.psql`, `.pks`, `.pkb`, `.pls`, `.plsql`, `.mysql`, `.mariadb`). The status bar of an SQL tab names the dialect and switches it (T-SQL, PostgreSQL, Oracle, MySQL, MariaDB, SQLite, ANSI SQL); the file ending sets the first choice.
-- **APP-2 Action bar.** Icons in the tab row: Save, Undo, Redo, Find, Follow, Column, history; same actions as the menus.
+- **APP-2 Action bar.** Icons in the tab row: Save, Undo, Redo, Find, Follow, Column, history; same actions as the menus. Without the Windows icon font (macOS, Linux) the icons are drawn with lines.
 - **APP-3 Command palette.** Ctrl+Shift+P: fuzzy search over every command with its shortcut; includes Markdown, languages, encodings and themes.
 - **APP-4 Shortcut overview.** F1: every command with its key, grouped, with a filter.
 - **APP-5 Settings.** Ctrl+, opens one window with sections Files, View, Advanced and a search box; changes apply and are saved at once to `notepadpve.toml` next to the program (keys: `zoom`, `markdown_view`, `ask_on_close`, `restore_session`, `backup_delay_ms`, `backup_max_interval_s`, `default_encoding`, `theme`, `title_format`, `line_numbers`, `highlight_syntax`, `file_watch`, `word_wrap`, `single_instance`, `update_url`, `indent_guides`, `match_braces`, `folding`, `markdown_lint`, `show_whitespace`, `show_eol`, `highlight_current_line`, `mark_occurrences`, `long_line_column`, window size). An unreadable file is renamed `.bad` and replaced by defaults with a notice.
-- **APP-6 Status bar.** Message, position (line, column), selection size, encoding (with origin), line ending, language, problem count, INS/OVR, zoom.
+- **APP-6 Status bar.** Position (line, column), selection size, encoding (with origin), line ending, language, problem count, INS/OVR, then a separator and the last message; zoom on the right. A note of up to 40 characters is shown as text; a longer one shows as an Info indicator and a failure as an Error indicator, and clicking it opens the details with a Dismiss button.
+- **APP-11 Look.** Tabs, menu, formatting bar, status bar, editor text and preview start on the same left edge (16 px; the editor keeps 8 px between line numbers or fold marks and the text). Toolbar and status buttons have a slight border in light and dark themes; menu entries stay flat. The status bar is slimmer than the other bars (12 pt, low buttons). The interface uses the system font (Segoe UI, San Francisco). Menu shortcuts are dimmed at the right edge. macOS shows them like the system menus: the signs ⌃ ⌥ ⇧ ⌘ in that order, then the key, all keys in one column, named keys as signs (⇥ ↩ ⎋ ⌦ ⌫ ↑ ↓); without a font that has the signs, words. Windows and Linux write them out (`Ctrl+Shift+S`).
 - **APP-7 About.** Name, description, version (`0.9.<build>`), author, company, support credit, link, Check new Version (see 9), third-party notices.
 - **APP-8 Branding.** App icon (window, taskbar, executable resource on Windows), logo kit in `branding/`.
 - **APP-9 Windows installer** (optional; the zip stays portable). `packaging/windows/installer.iss` (Inno Setup 6):

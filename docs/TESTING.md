@@ -28,7 +28,7 @@ window manager, real hardware).
 | FIL-1 | app `fil1_*`; `cli` unit tests | C: Open dialog |
 | FIL-2 | app `fil2_*`; `core::fileio` progress test | C: 100 MB timing |
 | FIL-3 | `core::encoding`; app `fil3_fil4_*` | C: visual check of CJK text |
-| FIL-4 | `core::encoding`, `core::document` round trips; app `fil3_fil4_*`, `fil4_*` | C: Encoding menu |
+| FIL-4 | `core::encoding`, `core::document` round trips; app `fil3_fil4_*`, `fil4_*` | C: File menu, Reload as and Save with encoding |
 | FIL-5 | `core::eol`, `core::document`; app `fil5_fil6_*` | C: hex check |
 | FIL-6 | `core::fileio`; app `fil5_fil6_*`, `fil6_*` | C: read-only and network targets, Save As dialog |
 | FIL-7 | app `fil7_*` | C: banner buttons |
@@ -39,7 +39,7 @@ window manager, real hardware).
 | FIL-12 | `core::filesearch` (stop, unreadable folder, skipped folders); app `open3_open5_*` | D: slow network folder, Stop |
 | TAB-1 | app `tab1_tab2_*` | D: strip scrolling, tooltip |
 | TAB-2 | app `tab1_tab2_*`, `fil6_tab2_*` | D: middle click, context menu |
-| TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown |
+| TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown; macOS: Cmd+Q, Dock Quit and logout with unsaved text |
 | TAB-4 | app `tab3_tab4_*`, `tab4_*` | D |
 | TAB-5 | `instance` unit tests; app `tab5_*` | D: two real processes |
 | TAB-6 | `paths` unit tests; app `tab6_*` | G: portable folder |
@@ -93,6 +93,7 @@ window manager, real hardware).
 | APP-5 | `core::settings`; app `app5_*`, `tab6_*` | G: each setting |
 | APP-6 | app `app6_*` | |
 | APP-7 | app `app7_upd_*` | G: third-party notices, link |
+| APP-11 | `ui` unit tests (modifier signs) | G: borders and alignment in both themes |
 | APP-10 | app `app10_*`, `vew8_app1_*`; `tests/installer.rs` | D: menu, bar and dialect switch |
 | APP-8 | | G: icons |
 | APP-9 | `tests/installer.rs` (file types, defaults) | G: install, update and uninstall with the options; right-click and double-click; PATH; newer-version prompt |
@@ -140,6 +141,7 @@ Record: version, OS and version, keyboard layout, display scale, tester, date, n
 - [ ] Shut down or log off with unsaved tabs; restore after boot.
 - [ ] Edit the file elsewhere after the backup: the banner offers Keep mine / Reload / Save mine as.
 - [ ] Two instances: the second hands its file to the first; `--new-instance` opens a separate window; `--wait` returns when the tab is closed.
+- [ ] Type unsaved text, quit (ask on close off), start with `-N`, type, close (it asks), start normally: the first text is back.
 
 **E. Search**
 - [ ] Find as you type highlights and counts on a large file without freezing; Esc returns to the text.

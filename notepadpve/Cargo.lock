@@ -1651,7 +1651,7 @@ checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
 name = "notepadpve"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "arboard",
  "chardetng",
@@ -1661,6 +1661,9 @@ dependencies = [
  "fancy-regex 0.13.0",
  "image",
  "memchr",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "proptest",
  "pulldown-cmark",
  "regex",

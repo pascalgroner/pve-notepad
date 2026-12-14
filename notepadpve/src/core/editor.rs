@@ -1295,6 +1295,10 @@ impl Editor {
     // ---- words ----
 
     fn class_at(&self, i: usize) -> CharClass {
+        // The end of the text (a caret can be there) counts as a line break.
+        if i >= self.len() {
+            return CharClass::Break;
+        }
         match self.doc.rope.char(i) {
             '\n' | '\r' => CharClass::Break,
             c if c.is_whitespace() => CharClass::Space,
