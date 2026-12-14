@@ -68,6 +68,7 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
         a.save_tab(i, true, None);
     });
     add(v, "File", "Close Tab", "Ctrl+W", |a, _| a.request_close(a.active));
+    add(v, "File", "Reopen Closed Tab", "Ctrl+Shift+T", |a, c| a.reopen_closed(c));
     add(v, "File", "About PVE Notepad…", "", |a, _| a.open_about());
     add(v, "File", "Settings…", "Ctrl+,", |a, _| a.settings_ui = Some(SettingsUi::default()));
     add(v, "Help", "Keyboard Shortcuts", "F1", |a, _| a.open_shortcuts());
@@ -272,6 +273,9 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
     add(v, "View", "Toggle Follow File", "Ctrl+Shift+F", |a, _| a.toggle_follow(a.active));
     add(v, "View", "Next Tab (most recently used)", "Ctrl+Tab", |a, _| a.switch_mru());
     add(v, "View", "Previous Tab", "Ctrl+Shift+Tab", |a, _| a.switch_visual(-1));
+    add(v, "View", "Pin or Unpin Tab", "", |a, _| a.toggle_pin(a.active));
+    add(v, "View", "Move Tab Left", "Ctrl+Shift+PageUp", |a, _| a.shift_tab(-1));
+    add(v, "View", "Move Tab Right", "Ctrl+Shift+PageDown", |a, _| a.shift_tab(1));
     for key in ["system", "light", "dark"].map(str::to_owned).into_iter().chain(app.user_themes.iter().map(|t| t.name.clone())) {
         let label = match key.as_str() {
             "system" => "System".to_owned(),

@@ -1614,3 +1614,202 @@ fn open8_open_recent_lists_files_and_folders() {
     click(&mut h, clear);
     assert!(h.app.settings.recent_files.is_empty() && h.app.settings.recent_folders.is_empty());
 }
+
+fn run_command(h: &mut Harness, name: &str) {
+    let entries = palette::commands(&h.app);
+    let e = entries.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no command {name}"));
+    let ctx = h.ctx.clone();
+    (e.run)(&mut h.app, &ctx);
+    h.settle();
+}
+
+fn names(h: &Harness) -> Vec<String> {
+    h.app.tabs.iter().map(Tab::name).collect()
+}
+
+/// Right click on the tab `tab`, then click `entry` in its menu.
+fn tab_menu(h: &mut Harness, tab: &str, entry: &str) {
+    let pos = text_at(h, tab).unwrap_or_else(|| panic!("no tab {tab}"));
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![egui::Event::PointerMoved(pos)]);
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+    let item = text_at(h, entry).unwrap_or_else(|| panic!("no entry {entry}"));
+    click(h, item);
+    h.settle();
+}
+
+const THREE: &[(&str, &[u8])] = &[("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")];
+
+#[test]
+fn r3_pinning_moves_a_tab_to_the_left_and_back() {
+    let mut h = Harness::with_files(THREE);
+    h.app.activate(2);
+    run_command(&mut h, "Pin or Unpin Tab");
+    assert_eq!(names(&h), ["c.txt", "a.txt", "b.txt"]);
+    assert_eq!((h.app.active, h.app.tabs[0].pinned), (0, true));
+    tab_menu(&mut h, "b.txt", "Pin Tab");
+    assert_eq!(names(&h), ["c.txt", "b.txt", "a.txt"], "behind the tabs pinned before");
+    tab_menu(&mut h, "c.txt", "Unpin Tab");
+    assert_eq!(names(&h), ["b.txt", "c.txt", "a.txt"]);
+    assert!(h.app.tabs[0].pinned && !h.app.tabs[1].pinned);
+}
+
+#[test]
+fn r3_tab4_pinned_tabs_stay_pinned_after_a_restart() {
+    let mut first = Harness::with_files(THREE);
+    first.app.activate(1);
+    run_command(&mut first, "Pin or Unpin Tab");
+    first.app.persist(true, true).unwrap();
+    first.owns_dir = false;
+    let dir = first.dir.clone();
+    drop(first);
+    let o = options(&dir);
+    let h = Harness::start(dir, o);
+    assert_eq!(names(&h), ["b.txt", "a.txt", "c.txt"]);
+    assert!(h.app.tabs[0].pinned && !h.app.tabs[1].pinned);
+}
+
+#[test]
+fn r3_tab2_closing_many_and_middle_click_leave_pinned_tabs_open() {
+    let mut h = Harness::with_files(THREE);
+    h.app.activate(0);
+    run_command(&mut h, "Pin or Unpin Tab");
+    h.app.activate(1);
+    run_command(&mut h, "Pin or Unpin Tab");
+    tab_menu(&mut h, "a.txt", "Close to the Right");
+    assert_eq!(names(&h), ["a.txt", "b.txt"]);
+    let pos = text_at(&mut h, "b.txt").unwrap();
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![egui::Event::PointerMoved(pos)]);
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+    assert_eq!(names(&h), ["a.txt", "b.txt"], "middle click");
+    tab_menu(&mut h, "b.txt", "Close Others");
+    assert_eq!(names(&h), ["a.txt", "b.txt"], "a pinned tab is not one of the others");
+    h.key(Key::W, cmd());
+    assert_eq!(names(&h).len(), 1, "Close Tab still closes a pinned tab");
+}
+
+#[test]
+fn r3_tab1_new_tabs_open_behind_the_pinned_ones() {
+    let mut h = Harness::with_files(THREE);
+    for i in 0..2 {
+        h.app.activate(i);
+        run_command(&mut h, "Pin or Unpin Tab");
+    }
+    h.app.activate(0);
+    h.key(Key::N, cmd());
+    assert_eq!(names(&h), ["a.txt", "b.txt", "Untitled 1", "c.txt"]);
+    // A pinned tab that is still empty is not given away either.
+    run_command(&mut h, "Pin or Unpin Tab");
+    h.key(Key::N, cmd());
+    assert_eq!(names(&h).len(), 5);
+    let p = h.dir.join("d.txt");
+    fs::write(&p, "d").unwrap();
+    h.app.activate(2);
+    let ctx = h.ctx.clone();
+    h.app.open_paths(&ctx, vec![p]);
+    h.settle();
+    assert_eq!(names(&h)[..3], ["a.txt", "b.txt", "Untitled 1"]);
+    assert_eq!(h.app.tabs[h.app.active].name(), "d.txt");
+}
+
+/// Drag the tab `from` and let go at `to`.
+fn drag(h: &mut Harness, from: egui::Pos2, to: egui::Pos2) {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![egui::Event::PointerMoved(from)]);
+    h.frame(vec![button(from, true)]);
+    h.frame(vec![egui::Event::PointerMoved(from + (to - from) * 0.5)]);
+    h.frame(vec![egui::Event::PointerMoved(to)]);
+    h.frame(vec![button(to, false)]);
+    h.settle();
+}
+
+#[test]
+fn r3_tabs_are_dragged_to_a_new_place_within_their_group() {
+    let mut h = Harness::with_files(THREE);
+    let (a, c) = (text_at(&mut h, "a.txt").unwrap(), text_at(&mut h, "c.txt").unwrap());
+    drag(&mut h, a, c + egui::vec2(20.0, 0.0));
+    assert_eq!(names(&h), ["b.txt", "c.txt", "a.txt"]);
+    assert_eq!(h.app.tabs[h.app.active].name(), "a.txt", "the dragged tab is the active one");
+    h.app.activate(0);
+    run_command(&mut h, "Pin or Unpin Tab");
+    let (b, a) = (text_at(&mut h, "b.txt").unwrap(), text_at(&mut h, "a.txt").unwrap());
+    drag(&mut h, b, a + egui::vec2(20.0, 0.0));
+    assert_eq!(names(&h), ["b.txt", "c.txt", "a.txt"], "a pinned tab stays in front");
+    drag(&mut h, a, b - egui::vec2(20.0, 0.0));
+    assert_eq!(names(&h), ["b.txt", "a.txt", "c.txt"], "and the others stay behind it");
+}
+
+#[test]
+fn r3_tabs_move_left_and_right_by_keyboard() {
+    let mut h = Harness::with_files(THREE);
+    h.app.activate(0);
+    h.key(Key::PageDown, cmd_shift());
+    assert_eq!((names(&h), h.app.active), (vec!["b.txt".into(), "a.txt".into(), "c.txt".into()], 1));
+    h.key(Key::PageUp, cmd_shift());
+    h.key(Key::PageUp, cmd_shift());
+    assert_eq!(names(&h), ["a.txt", "b.txt", "c.txt"], "stops at the end");
+    assert_eq!(h.text(), "a", "the keys do not reach the text");
+}
+
+#[test]
+fn r3_a_closed_tab_comes_back_in_its_place_with_the_caret() {
+    let mut h = Harness::with_files(&[("a.txt", b"a"), ("b.txt", b"0123456789"), ("c.txt", b"c")]);
+    h.app.activate(1);
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    h.key(Key::W, cmd());
+    assert_eq!(names(&h), ["a.txt", "c.txt"]);
+    h.key(Key::T, cmd_shift());
+    h.settle();
+    assert_eq!(names(&h), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!((h.app.active, h.head()), (1, 2));
+    // Nothing left: the key says so and opens nothing.
+    h.key(Key::T, cmd_shift());
+    assert_eq!(names(&h).len(), 3);
+    assert!(h.message().contains("No closed file"), "{}", h.message());
+}
+
+#[test]
+fn r3_reopen_brings_back_pinned_tabs_but_no_dropped_text() {
+    let mut h = Harness::with_files(THREE);
+    h.app.activate(2);
+    run_command(&mut h, "Pin or Unpin Tab");
+    h.key(Key::W, cmd());
+    run_command(&mut h, "Reopen Closed Tab");
+    assert_eq!(names(&h), ["c.txt", "a.txt", "b.txt"]);
+    assert!(h.app.tabs[0].pinned);
+    // "Don't save" stays dropped, and an Untitled tab does not come back.
+    h.type_text("typed ");
+    h.key(Key::W, cmd());
+    let discard = text_at(&mut h, "Don't Save").expect("prompt");
+    click(&mut h, discard);
+    run_command(&mut h, "Reopen Closed Tab");
+    assert_eq!(h.text(), "c");
+    h.key(Key::N, cmd());
+    h.type_text("note");
+    let i = h.app.active;
+    h.app.close_tab(i);
+    let before = names(&h);
+    run_command(&mut h, "Reopen Closed Tab");
+    assert_eq!(names(&h), before);
+}
+
+#[test]
+fn r3_the_overflow_button_lists_tabs_that_do_not_fit() {
+    let files: Vec<(String, &[u8])> = (0..8).map(|i| (format!("a-rather-long-name-{i}.txt"), b"x".as_slice())).collect();
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+    let mut h = Harness::with_files(&files[..2]);
+    assert!(text_at(&mut h, "⏷").is_none(), "two tabs fit");
+    let mut h = Harness::with_files(&files);
+    let button = text_at(&mut h, "⏷").expect("overflow button");
+    h.app.activate(7);
+    h.frame(Vec::new());
+    click(&mut h, button);
+    let entry = texts_at(&mut h, "a-rather-long-name-0.txt").into_iter().max_by(|a, b| a.y.total_cmp(&b.y)).expect("listed");
+    assert!(entry.y > button.y + 10.0, "in the list, not the strip");
+    click(&mut h, entry);
+    assert_eq!(h.app.active, 0);
+}

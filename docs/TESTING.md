@@ -42,6 +42,7 @@ window manager, real hardware).
 | TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown; macOS: Cmd+Q, Dock Quit and logout with unsaved text |
 | TAB-4 | app `tab3_tab4_*`, `tab4_*` | D |
 | TAB-5 | `instance` unit tests; app `tab5_*` | D: two real processes |
+| TAB-7 | app `r3_*`; `core::tabs`, `core::session` | D: drag feel, pin mark, overflow list |
 | TAB-6 | `paths` unit tests; app `tab6_*` | G: portable folder |
 | EDT-1 | `core::editor` movement and selection; `ui::editor_view` mouse tests; app `app6_*` | B |
 | EDT-2 | `core::editor` undo tests, random-operation test | |

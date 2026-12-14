@@ -37,6 +37,9 @@ pub struct TabState {
     /// File length and modification time (ms since epoch) when loaded or last saved.
     pub base_len: Option<u64>,
     pub base_mtime_ms: Option<i64>,
+    /// The tab is pinned (R-3).
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -248,6 +251,7 @@ mod tests {
             head: 5,
             base_len: Some(10),
             base_mtime_ms: Some(1234),
+            pinned: true,
         }
     }
 
@@ -306,5 +310,12 @@ mod tests {
         assert!(s.read_backup(1).is_err());
         assert_eq!(s.read_backup(2).unwrap(), "two");
         s.clear();
+    }
+
+    #[test]
+    fn r3_a_session_written_before_pinning_still_loads() {
+        let old = r#"{"doc_id":1,"path":null,"untitled":1,"dirty":false,"encoding":"UTF-8","bom":"none","eol":"lf","mixed_eol":false,"anchor":0,"head":0,"base_len":null,"base_mtime_ms":null}"#;
+        let t: TabState = serde_json::from_str(old).unwrap();
+        assert!(!t.pinned);
     }
 }
