@@ -2350,12 +2350,13 @@ impl App {
 
     fn status_bar(&mut self, ctx: &egui::Context) {
         let a = self.active;
-        egui::TopBottomPanel::bottom("status").frame(bar_frame(ctx)).show(ctx, |ui| {
+        let frame = bar_frame(ctx).inner_margin(egui::Margin { left: EDGE, right: 8.0, top: 2.0, bottom: 2.0 });
+        egui::TopBottomPanel::bottom("status").frame(frame).show(ctx, |ui| {
             compact_status_style(ui);
             if ctx.screen_rect().width() < 820.0 {
                 // Narrow window: the zoom control gets its own row above the info line.
                 let w = ui.available_width();
-                ui.allocate_ui_with_layout(egui::vec2(w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| self.zoom_controls(ui));
+                ui.allocate_ui_with_layout(egui::vec2(w, STATUS_BUTTON), egui::Layout::right_to_left(egui::Align::Center), |ui| self.zoom_controls(ui));
                 ui.horizontal_wrapped(|ui| self.status_info(ui, a));
             } else {
                 ui.horizontal(|ui| {
@@ -2376,7 +2377,8 @@ impl App {
         if r.on_hover_text("Click to reset to 100%").clicked() {
             self.zoom = zoom::DEFAULT;
         }
-        if ui.small_button("+").on_hover_text(crate::ui::keys("Zoom in (Ctrl++)")).clicked() {
+        let button = |label| egui::Button::new(label).min_size(egui::Vec2::splat(STATUS_BUTTON));
+        if ui.add(button("+")).on_hover_text(crate::ui::keys("Zoom in (Ctrl++)")).clicked() {
             self.zoom = zoom::zoom_in(self.zoom);
         }
         ui.spacing_mut().slider_width = 110.0;
@@ -2384,7 +2386,7 @@ impl App {
         if ui.add(egui::Slider::new(&mut t, 0.0..=1.0).show_value(false).trailing_fill(false)).changed() {
             self.zoom = zoom::from_slider(t);
         }
-        if ui.small_button("−").on_hover_text(crate::ui::keys("Zoom out (Ctrl+-)")).clicked() {
+        if ui.add(button("−")).on_hover_text(crate::ui::keys("Zoom out (Ctrl+-)")).clicked() {
             self.zoom = zoom::zoom_out(self.zoom);
         }
     }
@@ -3274,14 +3276,17 @@ fn bar_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: EDGE, right: 8.0, top: 3.0, bottom: 3.0 })
 }
 
-/// The status bar is slimmer than the other bars: smaller text and low buttons.
+/// Height of every button and the slider in the status bar; with the margins the bar is 28.
+const STATUS_BUTTON: f32 = 24.0;
+
+/// The status bar is slimmer than the other bars: smaller text and lower buttons.
 fn compact_status_style(ui: &mut egui::Ui) {
     let style = ui.style_mut();
     for text in [egui::TextStyle::Body, egui::TextStyle::Button] {
         style.text_styles.insert(text, egui::FontId::proportional(12.0));
     }
-    style.spacing.button_padding = egui::vec2(7.0, 1.0);
-    style.spacing.interact_size.y = 18.0;
+    style.spacing.button_padding = egui::vec2(7.0, 2.0);
+    style.spacing.interact_size.y = STATUS_BUTTON;
 }
 
 /// Tab row: tabs sit directly on the bar, like Windows 11 Notepad.

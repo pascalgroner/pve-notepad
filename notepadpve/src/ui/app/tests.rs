@@ -749,13 +749,23 @@ fn tab6_settings_themes_and_session_live_in_the_data_folder() {
 }
 
 #[test]
-fn app11_the_status_bar_is_slim() {
+fn app11_the_status_bar_is_28_high_with_buttons_of_24() {
     let mut h = Harness::new();
-    h.app.message = Some("x".repeat(400)); // with its button, the tallest content
+    h.app.fail("x".repeat(400)); // adds the Error button
     h.frame(Vec::new());
-    h.frame(Vec::new());
-    let bar = egui::containers::panel::PanelState::load(&h.ctx, egui::Id::new("status")).expect("status bar");
-    assert!(bar.rect.height() <= 27.0, "{}", bar.rect.height());
+    let out = h.frame(Vec::new());
+    let bar = egui::containers::panel::PanelState::load(&h.ctx, egui::Id::new("status")).expect("status bar").rect;
+    assert!((bar.height() - 28.0).abs() < 0.5, "bar {}", bar.height());
+    // The frame of a button is the smallest rectangle behind its label.
+    let frames: Vec<egui::Rect> = out.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if bar.contains_rect(r.rect) => Some(r.rect),
+        _ => None,
+    }).collect();
+    for label in ["INS", "\u{25CF} Error", "+", "\u{2212}"] {
+        let at = texts_at(&mut h, label).into_iter().find(|p| bar.contains(*p)).unwrap_or_else(|| panic!("{label} in the status bar"));
+        let height = frames.iter().filter(|r| r.contains(at)).map(egui::Rect::height).fold(f32::MAX, f32::min);
+        assert!((height - 24.0).abs() < 0.5, "{label}: {height}");
+    }
 }
 
 // ---- editing, search, view through their keys ----
