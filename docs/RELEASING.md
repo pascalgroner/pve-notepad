@@ -14,7 +14,9 @@
 
 ## Making a release
 
-1. Update `CHANGELOG.md`: add a section `## [<version>] - <date>` (the workflow uses it as the release text).
+1. `CHANGELOG.md` has one section `## [<version>] - <date>` per build that was pushed or merged (not per commit), newest on top;
+   earlier sections stay. The release text is all sections since the last published release; preview it with
+   `python tools/release_notes.py <version> <last released version>`.
 2. Regenerate `THIRD-PARTY-NOTICES.md` if dependencies changed: `cd notepadpve && cargo metadata --format-version 1 --locked > ../meta.json`, then `python tools/gen_third_party.py meta.json` (delete `meta.json` afterwards).
 3. Make sure `cargo test` and `cargo clippy --all-targets` pass and CI on `main` is green; run the [manual checklist](TESTING.md) for the platforms you can.
 4. Tag the commit that carries the version and push the tag:

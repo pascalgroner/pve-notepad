@@ -1,7 +1,8 @@
 # Changelog
 
-Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
-section `## [<version>]` as the text of the GitHub release.
+Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. There is one section per build
+that was pushed or merged, not one per commit; earlier sections stay. The text of a GitHub release collects all
+sections since the previous release.
 
 ## [0.9.64] - 2026-12-14
 

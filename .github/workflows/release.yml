@@ -127,8 +127,10 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           notes="Release $VERSION. Download the archive for your system below and check it against SHA256SUMS. See CHANGELOG.md for the changes."
-          if grep -q "^## \[$VERSION\]" CHANGELOG.md 2>/dev/null; then
-            notes=$(awk -v v="## [$VERSION]" 'index($0,v)==1{f=1;next} /^## \[/{f=0} f' CHANGELOG.md)
+          # Everything since the last published release (several builds may lie in between).
+          last=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if collected=$(python3 tools/release_notes.py "$VERSION" "$last"); then
+            notes=$collected
           fi
           gh release create "v$VERSION" dist/* --title "PVE Notepad $VERSION" --notes "$notes"
       - name: Update version.json
