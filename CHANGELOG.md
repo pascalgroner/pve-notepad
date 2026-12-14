@@ -3,6 +3,31 @@
 Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest first. The release workflow uses the
 section `## [<version>]` as the text of the GitHub release.
 
+## [0.9.64] - 2026-12-14
+
+### Changed
+- The Encoding menu is gone: Reload as, Save with encoding and Convert line endings are in the File menu below Open Recent.
+- macOS: a Mac keymap (Cmd+Option+F replace, Cmd+L go to line, Cmd+G find again, Option and Cmd for moving through text, Control instead of Option for commands); menus, hover texts and the shortcut list show it. The table is in the specification.
+- Status messages are short: long ones and failures show as an Info or Error indicator with a details popup, after INS/OVR.
+- Tabs, menu, toolbar, status bar, editor and preview share one left edge; buttons have a slight border.
+- Insert Link, Image, Table and Note left the formatting bar (they stay in the Markdown menu).
+- macOS: modifier keys are shown as signs in menus, hover texts and the shortcut list; menus line them up like the system menus. Windows and Linux write them out.
+- macOS: the interface uses the system font.
+- The status bar is slimmer.
+- The line comment is shown as Ctrl+/ (Ctrl+Q still works on Windows and Linux).
+
+### Fixed
+- A start with `-N`, `--new-instance`, `--no-restore` or with "Restore tabs at start" off no longer overwrites or deletes the backups of the previous session or of a running window. Such a window keeps its own backups, asks before closing with unsaved changes, and what a crash leaves behind comes back at the next normal start.
+- A session file that cannot be read is no longer written over.
+- A backup that cannot be read is kept as `damaged-*.txt` (the message says where) instead of being deleted at the next save.
+- macOS: Cmd+Q, the Quit menu and the Dock ask about unsaved changes like closing the window (they ended the program without asking, and could lose the newest text).
+- A submenu without room to the right is no longer hidden behind its menu.
+- A Markdown format button with the caret at the end of the text no longer causes an internal error.
+- macOS: inside an app bundle, settings, log and backups go to the user data folder, not into the bundle (this broke the code signature and lost them when the app was replaced).
+- macOS: submenu arrows and the menu, check box and close signs no longer show as empty boxes.
+- Zoom, new tab, menu and search history buttons have a hover text; greyed Undo and Redo show theirs too.
+- macOS and Linux: the action bar draws its icons when the Windows icon font is missing (they showed no icons before).
+
 ## [0.9.63] - 2026-12-13
 
 ### Added

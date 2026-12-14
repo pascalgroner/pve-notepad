@@ -8,7 +8,7 @@ pub type Run = Box<dyn Fn(&mut App, &egui::Context)>;
 pub struct Entry {
     pub name: String,
     pub group: &'static str,
-    pub keys: &'static str,
+    pub keys: std::borrow::Cow<'static, str>,
     pub run: Run,
 }
 
@@ -44,7 +44,7 @@ fn view(app: &mut App, f: impl FnOnce(&mut EditorView)) {
 }
 
 fn add(v: &mut Vec<Entry>, group: &'static str, name: &str, keys: &'static str, run: impl Fn(&mut App, &egui::Context) + 'static) {
-    v.push(Entry { name: name.to_owned(), group, keys, run: Box::new(run) });
+    v.push(Entry { name: name.to_owned(), group, keys: crate::ui::keys(keys), run: Box::new(run) });
 }
 
 /// All commands. Built when the palette opens so languages, themes and encodings are current.
@@ -174,7 +174,7 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
         let op = *op;
         add(v, "Manipulation", label, "", move |a, c| a.clean_action(op, c));
     }
-    add(v, "Manipulation", "Toggle Line Comment", "Ctrl+Q", |a, _| a.comment_action(false));
+    add(v, "Manipulation", "Toggle Line Comment", "Ctrl+/", |a, _| a.comment_action(false));
     add(v, "Manipulation", "Toggle Block Comment", "", |a, _| a.comment_action(true));
     add(v, "Manipulation", "Enclose Selection With…", "Alt+Q", |a, _| a.dialog = Some(Dialog::EncloseWith { before: String::new(), after: String::new(), fresh: true }));
     add(v, "Manipulation", "Insert Tag…", "Alt+X", |a, _| a.dialog = Some(Dialog::InsertTag { text: String::new(), fresh: true }));
@@ -386,12 +386,12 @@ pub struct Shortcuts {
 }
 
 /// Commands whose shortcut text is the same (a clash in the table), as `(keys, names)`.
-pub fn clashes(entries: &[Entry]) -> Vec<(&'static str, Vec<&str>)> {
-    let mut map: Vec<(&'static str, Vec<&str>)> = Vec::new();
+pub fn clashes(entries: &[Entry]) -> Vec<(&str, Vec<&str>)> {
+    let mut map: Vec<(&str, Vec<&str>)> = Vec::new();
     for e in entries.iter().filter(|e| !e.keys.is_empty()) {
         match map.iter_mut().find(|(k, _)| *k == e.keys) {
             Some((_, v)) => v.push(&e.name),
-            None => map.push((e.keys, vec![&e.name])),
+            None => map.push((e.keys.as_ref(), vec![&e.name])),
         }
     }
     map.retain(|(_, v)| v.len() > 1);
@@ -439,7 +439,7 @@ impl App {
                         }
                         let dup = clash.iter().any(|(k, _)| *k == e.keys);
                         ui.label(format!("    {}", e.name));
-                        let mut t = egui::RichText::new(e.keys).monospace();
+                        let mut t = egui::RichText::new(e.keys.as_ref()).monospace();
                         if dup {
                             t = t.color(ui.visuals().warn_fg_color);
                         }
@@ -460,7 +460,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str, group: &'static str) -> Entry {
-        Entry { name: name.into(), group, keys: "", run: Box::new(|_, _| {}) }
+        Entry { name: name.into(), group, keys: "".into(), run: Box::new(|_, _| {}) }
     }
 
     #[test]
@@ -476,11 +476,11 @@ mod tests {
     #[test]
     fn clashes_lists_commands_sharing_a_key() {
         let mut a = entry("One", "G");
-        a.keys = "Ctrl+X";
+        a.keys = "Ctrl+X".into();
         let mut b = entry("Two", "G");
-        b.keys = "Ctrl+X";
+        b.keys = "Ctrl+X".into();
         let mut c = entry("Three", "G");
-        c.keys = "Ctrl+Y";
+        c.keys = "Ctrl+Y".into();
         let e = vec![a, b, c, entry("None", "G")];
         let k = clashes(&e);
         assert_eq!(k.len(), 1);

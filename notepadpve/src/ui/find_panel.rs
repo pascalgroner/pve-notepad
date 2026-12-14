@@ -368,7 +368,9 @@ fn history_menu(ui: &mut egui::Ui, id: &str, items: &[String], target: &mut Stri
                 }
             }
         });
-    });
+    })
+    .response
+    .on_hover_text("Recent entries");
 }
 
 #[cfg(test)]

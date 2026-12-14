@@ -352,11 +352,12 @@ fn tab1_tab2_new_tabs_and_switching() {
     h.key(Key::N, cmd());
     assert_eq!(h.app.active, 1, "a new tab sits right of the active one");
     assert!(h.name().starts_with("Untitled"));
-    h.key(Key::Tab, cmd()); // most recently used: back to a.txt
+    let (tab, back) = tab_keys();
+    h.key(Key::Tab, tab); // most recently used: back to a.txt
     assert_eq!(h.name(), "a.txt");
-    h.key(Key::Tab, cmd_shift()); // visual order: one to the left, wrapping
+    h.key(Key::Tab, back); // visual order: one to the left, wrapping
     assert_eq!(h.name(), "c.txt");
-    let number = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::ALT };
+    let number = super::alt_command();
     h.key(Key::Num1, number);
     assert_eq!(h.name(), "a.txt");
     h.key(Key::Num9, number);
@@ -483,6 +484,245 @@ fn tab3_dont_save_drops_the_changes_but_keeps_the_open_files() {
 }
 
 #[test]
+fn tab3_quitting_asks_only_when_there_is_something_to_ask() {
+    let mut h = Harness::with_files(&[("q.txt", b"text")]);
+    assert!(!h.app.must_ask_before_quit(), "nothing changed");
+    h.type_text("x");
+    assert!(h.app.must_ask_before_quit(), "unsaved change, ask_on_close on");
+    h.app.settings.ask_on_close = false;
+    assert!(!h.app.must_ask_before_quit(), "hot exit keeps it silently");
+}
+
+#[test]
+fn tab3_an_exit_without_a_window_close_keeps_the_unsaved_text() {
+    // macOS can end the process without closing the window: only `on_exit` runs then.
+    let mut first = Harness::with_files(&[("q.txt", b"text")]);
+    first.type_text("new ");
+    eframe::App::on_exit(&mut first.app, None);
+    first.owns_dir = false;
+    let dir = first.dir.clone();
+    drop(first);
+    let o = options(&dir);
+    let h = Harness::start(dir, o);
+    assert_eq!(h.text(), "new text");
+    assert!(!h.message().contains("unexpected close"), "{}", h.message());
+}
+
+// ---- TAB-4 / TAB-5: an instance never writes over another session ----
+
+/// A first run that leaves unsaved text behind by hot exit.
+fn left_unsaved(text: &str) -> PathBuf {
+    let mut first = Harness::new();
+    first.app.settings.ask_on_close = false;
+    first.type_text(text);
+    assert!(request_window_close(&mut first));
+    eframe::App::on_exit(&mut first.app, None);
+    first.owns_dir = false;
+    first.dir.clone()
+}
+
+/// Another start on the same data folder; the first harness to own the folder removes it.
+fn start_in(dir: &Path, change: impl FnOnce(&mut Options)) -> Harness {
+    let mut o = options(dir);
+    o.settings.ask_on_close = false;
+    change(&mut o);
+    let mut h = Harness::start(dir.to_path_buf(), o);
+    h.owns_dir = false;
+    h
+}
+
+/// What `-N` sets (see `cli`); `single_instance` is off in all of these tests anyway.
+fn new_instance(o: &mut Options) {
+    o.restore = false;
+}
+
+/// Name and content of every file directly in the folder of the saved session.
+fn session_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut v: Vec<(String, Vec<u8>)> = fs::read_dir(dir.join("hot_exit"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_file() && (e.file_name() == "session.json" || e.path().extension().is_some_and(|x| x == "txt")))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Folders of windows that keep their own backups.
+fn window_folders(dir: &Path) -> usize {
+    fs::read_dir(dir.join("hot_exit")).map_or(0, |d| d.flatten().filter(|e| e.path().is_dir()).count())
+}
+
+fn all_texts(h: &Harness) -> Vec<String> {
+    h.app.tabs.iter().map(|t| t.view.editor.text()).collect()
+}
+
+#[test]
+fn tab5_a_start_without_restore_leaves_the_previous_session_alone() {
+    let dir = left_unsaved("from yesterday");
+    let before = session_files(&dir);
+    let mut n = start_in(&dir, new_instance);
+    assert_eq!(n.text(), "");
+    n.type_text("in the new window");
+    n.app.persist(false, true).unwrap();
+    n.app.discard_unsaved();
+    eframe::App::on_exit(&mut n.app, None);
+    drop(n);
+    assert_eq!(session_files(&dir), before);
+    let mut h = start_in(&dir, |_| {});
+    h.owns_dir = true;
+    assert_eq!(all_texts(&h), ["from yesterday"]);
+}
+
+#[test]
+fn tab4_with_restore_off_the_previous_session_is_kept() {
+    let dir = left_unsaved("keep me");
+    let before = session_files(&dir);
+    let mut n = start_in(&dir, |o| o.settings.restore_session = false);
+    n.type_text("x");
+    n.app.persist(false, true).unwrap();
+    assert!(n.app.hot_exit_blocker().is_some(), "nothing would bring the text back: ask");
+    drop(n);
+    assert_eq!(session_files(&dir), before);
+}
+
+#[test]
+fn tab4_turning_restore_off_while_running_makes_closing_ask() {
+    let mut h = Harness::new();
+    h.app.settings.ask_on_close = false;
+    h.type_text("x");
+    assert!(h.app.hot_exit_blocker().is_none());
+    h.app.settings.restore_session = false;
+    assert!(h.app.hot_exit_blocker().is_some());
+}
+
+#[test]
+fn tab5_a_second_window_does_not_touch_the_running_ones_backups() {
+    let mut first = Harness::new();
+    first.app.settings.ask_on_close = false;
+    first.type_text("still running");
+    first.app.persist(false, true).unwrap();
+    let before = session_files(&first.dir);
+    // Both kinds: `-N`, and a normal start that could not hand over.
+    for restore in [false, true] {
+        let mut n = start_in(&first.dir, |o| o.restore = restore);
+        assert_eq!(all_texts(&n), [""], "restore={restore}");
+        n.type_text("other");
+        n.app.persist(false, true).unwrap();
+        assert!(n.app.hot_exit_blocker().is_some(), "restore={restore}: ask before closing");
+        n.app.clear_backups();
+        n.app.discard_unsaved();
+        eframe::App::on_exit(&mut n.app, None);
+        drop(n);
+        assert_eq!(session_files(&first.dir), before, "restore={restore}");
+    }
+    assert_eq!(window_folders(&first.dir), 0, "a closed window leaves nothing behind");
+}
+
+#[test]
+fn tab5_unsaved_text_of_a_crashed_second_window_is_recovered() {
+    let dir = left_unsaved("main text");
+    let mut n = start_in(&dir, new_instance);
+    n.type_text("side text");
+    n.app.persist(false, true).unwrap();
+    drop(n); // no close: as after a kill
+    let mut h = start_in(&dir, |_| {});
+    let mut texts = all_texts(&h);
+    texts.sort();
+    assert_eq!(texts, ["main text", "side text"]);
+    let names: Vec<String> = h.app.tabs.iter().map(Tab::name).collect();
+    assert_ne!(names[0], names[1], "{names:?}");
+    assert!(h.app.tabs.iter().all(Tab::dirty));
+    assert!(h.message().contains("from another window"), "{}", h.message());
+    assert_eq!(window_folders(&dir), 0);
+    // It is part of the normal session now.
+    drop(h);
+    h = start_in(&dir, |_| {});
+    h.owns_dir = true;
+    assert_eq!(h.app.tabs.len(), 2);
+}
+
+#[test]
+fn tab5_the_text_of_a_running_second_window_is_not_taken_over() {
+    let dir = left_unsaved("main text");
+    let mut n = start_in(&dir, new_instance);
+    n.type_text("side text");
+    n.app.persist(false, true).unwrap();
+    let mut h = start_in(&dir, |_| {});
+    h.owns_dir = true;
+    assert_eq!(all_texts(&h), ["main text"]);
+    assert_eq!(window_folders(&dir), 1);
+    drop(n);
+}
+
+#[test]
+fn tab5_a_second_window_that_ends_without_a_close_keeps_its_text() {
+    // macOS logout: only `on_exit` runs.
+    let dir = left_unsaved("main text");
+    let mut n = start_in(&dir, new_instance);
+    n.type_text("side text");
+    eframe::App::on_exit(&mut n.app, None);
+    drop(n);
+    let mut h = start_in(&dir, |_| {});
+    h.owns_dir = true;
+    assert!(all_texts(&h).contains(&"side text".to_owned()), "{:?}", all_texts(&h));
+}
+
+#[test]
+fn tab4_a_session_that_cannot_be_read_is_not_written_over() {
+    let dir = left_unsaved("precious");
+    fs::write(dir.join("hot_exit/session.json"), b"{ not json").unwrap();
+    let before = session_files(&dir);
+    let mut h = start_in(&dir, |_| {});
+    h.owns_dir = true;
+    assert!(h.message().contains("Session not restored"), "{}", h.message());
+    h.type_text("new");
+    h.app.persist(false, true).unwrap();
+    assert_eq!(session_files(&dir), before);
+}
+
+#[test]
+fn tab5_a_damaged_backup_of_a_second_window_is_kept_and_the_rest_comes_back_once() {
+    let dir = left_unsaved("main text");
+    let mut n = start_in(&dir, new_instance);
+    n.type_text("readable");
+    n.key(Key::N, cmd());
+    n.type_text("damaged");
+    n.app.persist(false, true).unwrap();
+    let id = n.app.tabs[1].id;
+    drop(n);
+    let folder = fs::read_dir(dir.join("hot_exit")).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+    fs::write(folder.join(format!("{id}.txt")), [0xff, 0xfe, 0x00]).unwrap();
+    let first = start_in(&dir, |_| {});
+    assert!(first.message().contains("cannot be read"), "{}", first.message());
+    drop(first);
+    let mut h = start_in(&dir, |_| {});
+    h.owns_dir = true;
+    let mut texts = all_texts(&h);
+    texts.sort();
+    assert_eq!(texts, ["main text", "readable"]);
+    assert_eq!(fs::read(dir.join(format!("hot_exit/damaged-{id}.txt"))).unwrap(), [0xff, 0xfe, 0x00], "kept for the user");
+    assert_eq!(window_folders(&dir), 0);
+}
+
+#[test]
+fn tab3_a_damaged_backup_is_put_aside_not_deleted() {
+    let dir = left_unsaved("precious");
+    let backup = fs::read_dir(dir.join("hot_exit")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "txt")).unwrap();
+    let bytes = [b'o', b'k', 0xff, 0xfe];
+    fs::write(&backup, bytes).unwrap();
+    let aside = dir.join("hot_exit").join(format!("damaged-{}", backup.file_name().unwrap().to_string_lossy()));
+    let mut h = start_in(&dir, |_| {});
+    h.owns_dir = true;
+    assert!(h.message().contains(&aside.display().to_string()), "{}", h.message());
+    h.type_text("new");
+    h.app.persist(true, true).unwrap();
+    assert_eq!(fs::read(&aside).unwrap(), bytes);
+    h.app.clear_backups();
+    assert!(!aside.exists(), "Clear hot-exit backups removes it too");
+}
+
+#[test]
 fn tab5_wait_closes_the_window_when_the_opened_tabs_are_closed() {
     let dir = temp_dir();
     let p = dir.join("msg.txt");
@@ -508,12 +748,22 @@ fn tab6_settings_themes_and_session_live_in_the_data_folder() {
     assert!(h.path("hot_exit").is_dir());
 }
 
+#[test]
+fn app11_the_status_bar_is_slim() {
+    let mut h = Harness::new();
+    h.app.message = Some("x".repeat(400)); // with its button, the tallest content
+    h.frame(Vec::new());
+    h.frame(Vec::new());
+    let bar = egui::containers::panel::PanelState::load(&h.ctx, egui::Id::new("status")).expect("status bar");
+    assert!(bar.rect.height() <= 27.0, "{}", bar.rect.height());
+}
+
 // ---- editing, search, view through their keys ----
 
 #[test]
 fn edt9_edt11_bookmarks_and_go_to_line() {
     let mut h = Harness::with_files(&[("g.txt", b"one\ntwo\nthree\nfour\n")]);
-    h.key(Key::G, cmd());
+    h.key(if crate::ui::MAC { Key::L } else { Key::G }, cmd());
     assert!(matches!(h.app.dialog, Some(Dialog::GotoLine { .. })));
     h.frame(Vec::new());
     h.type_text("3:2");
@@ -539,22 +789,22 @@ fn edt6_comment_key_follows_the_language() {
 #[test]
 fn edt8_edt10_vew4_keys_open_dialogs_and_toggle_modes() {
     let mut h = Harness::new();
-    h.key(Key::M, Modifiers::ALT);
+    h.key(Key::M, super::alt_command());
     assert!(matches!(h.app.dialog, Some(Dialog::ModifyLines { .. })));
     h.app.dialog = None;
-    h.key(Key::J, Modifiers::ALT);
+    h.key(Key::J, super::alt_command());
     assert!(matches!(h.app.dialog, Some(Dialog::Align { .. })));
     h.app.dialog = None;
     h.key(Key::W, cmd_shift());
     assert!(matches!(h.app.dialog, Some(Dialog::Wrap { .. })));
     h.app.dialog = None;
-    h.key(Key::C, Modifiers::ALT);
+    h.key(Key::C, super::alt_command());
     assert!(h.app.tabs[0].view.column_mode);
     assert!(h.screen().contains("COL"));
-    h.key(Key::C, Modifiers::ALT);
+    h.key(Key::C, super::alt_command());
     assert!(!h.app.tabs[0].view.column_mode);
     assert!(!h.app.settings.word_wrap);
-    h.key(Key::Z, Modifiers::ALT);
+    h.key(Key::Z, super::alt_command());
     assert!(h.app.settings.word_wrap);
 }
 
@@ -562,7 +812,8 @@ fn edt8_edt10_vew4_keys_open_dialogs_and_toggle_modes() {
 fn src1_find_and_replace_panels_open_and_close() {
     let mut h = Harness::with_files(&[("s.txt", b"abc abc")]);
     assert!(!h.screen().contains("Replace All"));
-    h.key(Key::H, cmd());
+    let (key, mods) = if crate::ui::MAC { (Key::F, cmd() | Modifiers::ALT) } else { (Key::H, cmd()) };
+    h.key(key, mods);
     assert!(h.screen().contains("Replace All"));
     h.key(Key::Escape, Modifiers::NONE);
     assert!(!h.screen().contains("Replace All"));
@@ -600,7 +851,7 @@ fn vew6_vew7_theme_setting_and_window_title() {
 fn vew8_app1_narrow_windows_collapse_the_menu() {
     let mut h = Harness::new();
     let wide = h.screen();
-    for menu in ["File", "Edit", "Lines", "Bookmarks", "Manipulation", "Formatting", "Sort", "Column", "Language", "Encoding", "View", "Help"] {
+    for menu in ["File", "Edit", "Lines", "Bookmarks", "Manipulation", "Formatting", "Sort", "Column", "Language", "View", "Help"] {
         assert!(wide.lines().any(|l| l == menu), "menu {menu} is missing");
     }
     // Tool menus appear only for their file type.
@@ -648,7 +899,7 @@ fn edt_keys_with_extra_modifiers_do_their_own_command() {
     assert!(matches!(h.app.dialog, Some(Dialog::Wrap { .. })), "Ctrl+Shift+W wraps, it does not close");
     assert_eq!(h.name(), "k.txt");
     h.app.dialog = None;
-    h.key(Key::F, cmd() | Modifiers::ALT);
+    h.key(Key::F, if crate::ui::MAC { cmd_shift() | Modifiers::ALT } else { cmd() | Modifiers::ALT });
     assert!(!h.screen().contains("Match case"), "Ctrl+Alt+F folds, it does not open Find");
 }
 
@@ -674,7 +925,10 @@ fn md_bar_and_shortcuts_only_in_markdown_documents() {
     h.app.activate(0);
     h.frame(Vec::new());
     let s = h.screen();
-    assert!(s.lines().any(|l| l == "H1") && s.lines().any(|l| l == "Link"), "formatting bar:\n{s}");
+    assert!(s.lines().any(|l| l == "H1"), "formatting bar:\n{s}");
+    for gone in ["Link", "Image", "Table", "Note"] {
+        assert!(!s.lines().any(|l| l == gone), "{gone} is only in the menu:\n{s}");
+    }
     h.key(Key::A, cmd());
     h.key(Key::B, cmd());
     assert_eq!(h.text(), "**word**", "MD-1");
@@ -685,9 +939,9 @@ fn md_bar_and_shortcuts_only_in_markdown_documents() {
     h.key(Key::Minus, cmd());
     assert_eq!(h.text(), "### word", "MD-2: decrease level");
     h.key(Key::Num3, cmd());
-    h.key(Key::Q, cmd_shift());
+    h.key(if crate::ui::MAC { Key::B } else { Key::Q }, cmd_shift());
     assert_eq!(h.text(), "> word", "MD-3");
-    h.key(Key::Q, cmd_shift());
+    h.key(if crate::ui::MAC { Key::B } else { Key::Q }, cmd_shift());
     h.key(Key::Num8, cmd_shift());
     assert_eq!(h.text(), "- word", "MD-4");
     h.key(Key::T, cmd_shift());
@@ -734,13 +988,13 @@ fn md5_table_keys() {
     assert!(h.text().contains("| Column 1 | Column 2 | Column 3 |"), "{}", h.text());
     let rows = |h: &Harness| h.text().lines().filter(|l| l.starts_with('|')).count();
     let before = rows(&h);
-    h.key(Key::ArrowDown, Modifiers::ALT);
+    h.key(Key::ArrowDown, table_mods());
     assert_eq!(rows(&h), before + 1, "row below");
-    h.key(Key::Backspace, Modifiers::ALT | Modifiers::SHIFT);
+    h.key(Key::Backspace, if crate::ui::MAC { table_mods() } else { Modifiers::ALT | Modifiers::SHIFT });
     assert_eq!(rows(&h), before, "delete row");
-    h.key(Key::ArrowRight, Modifiers::ALT);
+    h.key(Key::ArrowRight, table_mods());
     assert_eq!(h.text().lines().next().unwrap().matches('|').count(), 5, "column right");
-    h.key(Key::F, Modifiers::ALT | Modifiers::SHIFT);
+    h.key(Key::F, if crate::ui::MAC { table_mods() } else { Modifiers::ALT | Modifiers::SHIFT });
     let widths: Vec<usize> = h.text().lines().filter(|l| l.starts_with('|')).map(|l| l.chars().count()).collect();
     assert!(widths.windows(2).all(|w| w[0] == w[1]), "aligned: {widths:?}");
 }
@@ -777,6 +1031,19 @@ fn text_at(h: &mut Harness, text: &str) -> Option<egui::Pos2> {
     h.frame(Vec::new()).shapes.iter().find_map(|c| walk(&c.shape, text))
 }
 
+fn texts_at(h: &mut Harness, text: &str) -> Vec<egui::Pos2> {
+    fn walk(s: &egui::Shape, text: &str, out: &mut Vec<egui::Pos2>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == text => out.push(t.galley.rect.translate(t.pos.to_vec2()).center()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            _ => {}
+        }
+    }
+    h.frame(Vec::new());
+    let mut out = Vec::new();
+    h.frame(Vec::new()).shapes.iter().for_each(|c| walk(&c.shape, text, &mut out));
+    out
+}
 fn click(h: &mut Harness, pos: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     h.frame(vec![egui::Event::PointerMoved(pos)]);
@@ -963,6 +1230,137 @@ fn app7_upd_about_shows_the_product_facts() {
     }
     let build = include_str!("../../../../BUILD").trim();
     assert_eq!(about::VERSION, format!("0.9.{build}"), "version is 0.9.<build>");
+}
+
+#[test]
+fn app_encoding_entries_live_in_the_file_menu() {
+    let mut h = Harness::new();
+    h.screen();
+    assert!(!h.screen().lines().any(|l| l == "Encoding"), "the Encoding menu is gone");
+    let file = text_at(&mut h, "File").expect("File menu");
+    click(&mut h, file);
+    let s = h.screen();
+    let (recent, reload, save_as, eol, save) = (
+        s.find("Open Recent").expect("Open Recent"),
+        s.find("Reload as").expect("Reload as below Open Recent"),
+        s.find("Save with encoding").expect("Save with encoding"),
+        s.find("Convert line endings").expect("Convert line endings"),
+        s.find("Save\n").expect("Save"),
+    );
+    assert!(recent < reload && reload < save_as && save_as < eol && eol < save, "order in the File menu:\n{s}");
+}
+
+/// Table commands: Alt on Windows and Linux, Control+Option on macOS.
+fn table_mods() -> Modifiers {
+    if crate::ui::MAC {
+        Modifiers::CTRL | Modifiers::ALT
+    } else {
+        Modifiers::ALT
+    }
+}
+
+/// Tab switching keys: Ctrl everywhere, also on macOS.
+fn tab_keys() -> (Modifiers, Modifiers) {
+    let tab = if cfg!(target_os = "macos") { Modifiers::CTRL } else { cmd() };
+    (tab, tab | Modifiers::SHIFT)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn app_interface_symbols_have_glyphs_on_macos() {
+    let ctx = egui::Context::default();
+    super::install_system_font(&ctx);
+    let _ = ctx.run(egui::RawInput::default(), |_| {});
+    let font = egui::FontId::proportional(14.0);
+    // Submenu arrow, hamburger, check box, cross, drop-down, dot, minus, times.
+    for c in "\u{23F5}\u{2630}\u{2611}\u{2715}\u{25BE}\u{25CF}\u{2212}\u{00D7}\u{2303}\u{2325}\u{21E7}\u{2318}".chars() {
+        assert!(ctx.fonts(|f| f.has_glyph(&font, c)), "no glyph for U+{:04X}", u32::from(c));
+    }
+}
+
+#[test]
+fn app_long_and_error_messages_show_as_an_indicator_with_details() {
+    let mut h = Harness::new();
+    let long = "Save failed: the disk that holds this file is full, nothing was written";
+    h.app.say("Saved");
+    assert!(h.screen().lines().any(|l| l == "Saved"), "a short note is text");
+    h.app.fail(long);
+    let s = h.screen();
+    assert!(!s.contains("disk that holds") && s.contains("\u{25CF} Error"), "{s}");
+    let at = text_at(&mut h, "\u{25CF} Error").expect("indicator");
+    click(&mut h, at);
+    assert!(h.screen().contains("disk that holds"), "details popup");
+}
+
+#[test]
+fn app_files_that_cannot_be_opened_show_as_errors() {
+    let mut h = Harness::with_files(&[("a.txt", b"x")]);
+    let missing = std::env::temp_dir().join("notepadpve_no_such_file.txt");
+    let ctx = h.ctx.clone();
+    h.app.open_paths(&ctx, vec![missing]);
+    let s = h.screen();
+    assert!(s.contains("\u{25CF} Error"), "{s}");
+}
+
+#[test]
+fn app_column_menu_shows_the_keys_of_this_system() {
+    let mut h = Harness::new();
+    let menu = text_at(&mut h, "Column").expect("Column menu");
+    click(&mut h, menu);
+    let s = h.screen();
+    for text in ["Column mode", "Alt+C", "Alt+drag or Alt+Shift+arrows"] {
+        let shown = crate::ui::keys(text);
+        assert!(s.contains(shown.as_ref()), "{shown} is missing:\n{s}");
+    }
+}
+
+#[test]
+fn app_submenu_without_room_to_the_right_stays_above_its_menu() {
+    let mut h = Harness::with_files(&[("t.md", b"| a | b |\n|---|---|\n| 1 | 2 |\n")]);
+    h.size = egui::vec2(1100.0, 600.0);
+    h.settle();
+    // "Markdown" is also the language name in the status bar; the menu is the upper one.
+    let menu = texts_at(&mut h, "Markdown").into_iter().min_by(|a, b| a.y.total_cmp(&b.y)).expect("menu bar");
+    click(&mut h, menu);
+    let tables = text_at(&mut h, "Tables").expect("submenu entry");
+    click(&mut h, tables);
+    h.settle();
+    // This entry lies over the parent menu: the click must reach it, not the menu below.
+    let row = text_at(&mut h, "Insert Row Below").expect("submenu open");
+    assert!(row.x < tables.x + 270.0, "the submenu overlaps its parent: {row:?} {tables:?}");
+    click(&mut h, row);
+    assert_eq!(h.text().lines().count(), 4, "{}", h.text());
+}
+
+#[test]
+fn app_action_bar_icon_strokes_stay_inside_their_box() {
+    let ctx = test_ctx();
+    for glyph in ['\u{E721}', '\u{E81C}', '\u{E8A1}', '\u{E7A6}', '\u{E7A7}', '\u{E74E}'] {
+        let c = egui::pos2(100.0, 100.0);
+        let full = ctx.run(egui::RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            super::paint_icon(&painter, c, glyph, egui::Color32::WHITE);
+        });
+        assert!(!full.shapes.is_empty(), "nothing drawn for U+{:04X}", u32::from(glyph));
+        for s in &full.shapes {
+            if let egui::Shape::LineSegment { points, .. } = &s.shape {
+                // Undo and redo have only short arrow head arms; a long one starts at the wrong point.
+                let max = if matches!(glyph, '\u{E7A6}' | '\u{E7A7}') { 5.0 } else { 10.5 };
+                let len = points[0].distance(points[1]);
+                assert!(len <= max, "U+{:04X}: stroke of {len} px", u32::from(glyph));
+            }
+        }
+    }
+}
+
+#[test]
+fn app_action_bar_draws_icons_without_the_icon_font() {
+    // Tests have no Segoe icon font (as on macOS and Linux): the bar draws lines, never the words.
+    let mut h = Harness::new();
+    let s = h.screen();
+    for word in ["Find", "Follow", "Redo", "Undo", "Save"] {
+        assert!(!s.lines().any(|l| l == word), "action bar shows the word {word}: {s}");
+    }
 }
 
 #[test]

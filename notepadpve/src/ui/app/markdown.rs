@@ -75,6 +75,16 @@ const CS: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd:
 const CA: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, mac_cmd: false, command: true };
 const AS: Modifiers = Modifiers { alt: true, ctrl: false, shift: true, mac_cmd: false, command: false };
 
+const CTRL_ALT: Modifiers = Modifiers { alt: true, ctrl: true, shift: false, mac_cmd: false, command: false };
+/// Windows / Linux chord, and the macOS one where the first is taken or types a character there.
+const fn per(other: Modifiers, mac: Modifiers) -> Modifiers {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 const fn c(md: Md, group: &'static str, label: &'static str, key: Option<(Modifiers, Key)>) -> Cmd {
     Cmd { md, group, label, key }
 }
@@ -82,7 +92,7 @@ const fn c(md: Md, group: &'static str, label: &'static str, key: Option<(Modifi
 pub const COMMANDS: &[Cmd] = &[
     c(Md::Bold, "Inline", "Bold", Some((C, Key::B))),
     c(Md::Italic, "Inline", "Italic", Some((C, Key::I))),
-    c(Md::Strike, "Inline", "Strikethrough", Some((AS, Key::Num5))),
+    c(Md::Strike, "Inline", "Strikethrough", Some((per(AS, CA), Key::Num5))),
     c(Md::Code, "Inline", "Inline Code", Some((C, Key::E))),
     c(Md::Highlight, "Inline", "Highlight", Some((CS, Key::H))),
     c(Md::Clear, "Inline", "Clear Formatting", Some((C, Key::Backslash))),
@@ -94,7 +104,7 @@ pub const COMMANDS: &[Cmd] = &[
     c(Md::Heading(6), "Heading", "Heading 6", Some((C, Key::Num6))),
     c(Md::HeadingUp, "Heading", "Increase Heading Level", Some((C, Key::Equals))),
     c(Md::HeadingDown, "Heading", "Decrease Heading Level", Some((C, Key::Minus))),
-    c(Md::Quote, "Block", "Blockquote", Some((CS, Key::Q))),
+    c(Md::Quote, "Block", "Blockquote", Some((CS, if cfg!(target_os = "macos") { Key::B } else { Key::Q }))),
     c(Md::CodeBlock, "Block", "Fenced Code Block", Some((CS, Key::K))),
     c(Md::Rule, "Block", "Horizontal Rule", Some((CS, Key::R))),
     c(Md::Bullet, "List", "Unordered List", Some((CS, Key::Num8))),
@@ -103,16 +113,16 @@ pub const COMMANDS: &[Cmd] = &[
     c(Md::ToggleCheck, "List", "Toggle Task Checkbox", None),
     c(Md::Renumber, "List", "Renumber Ordered List", None),
     c(Md::TableInsert, "Table", "Insert Table (3 × 2)", Some((CA, Key::T))),
-    c(Md::TableFormat, "Table", "Format & Align Table", Some((AS, Key::F))),
-    c(Md::RowBelow, "Table", "Insert Row Below", Some((A, Key::ArrowDown))),
-    c(Md::RowDelete, "Table", "Delete Row", Some((AS, Key::Backspace))),
-    c(Md::ColRight, "Table", "Insert Column Right", Some((A, Key::ArrowRight))),
+    c(Md::TableFormat, "Table", "Format & Align Table", Some((per(AS, CTRL_ALT), Key::F))),
+    c(Md::RowBelow, "Table", "Insert Row Below", Some((per(A, CTRL_ALT), Key::ArrowDown))),
+    c(Md::RowDelete, "Table", "Delete Row", Some((per(AS, CTRL_ALT), Key::Backspace))),
+    c(Md::ColRight, "Table", "Insert Column Right", Some((per(A, CTRL_ALT), Key::ArrowRight))),
     c(Md::ColDelete, "Table", "Delete Column", None),
     c(Md::ColAlign, "Table", "Cycle Column Alignment", None),
     c(Md::Link, "Links", "Insert Link", Some((C, Key::K))),
     c(Md::Image, "Links", "Insert Image", Some((CS, Key::I))),
     c(Md::RefLink, "Links", "Insert Reference Link", Some((CS, Key::L))),
-    c(Md::Footnote, "Links", "Insert Footnote", Some((CA, Key::F))),
+    c(Md::Footnote, "Links", "Insert Footnote", Some((CA, if cfg!(target_os = "macos") { Key::N } else { Key::F }))),
     c(Md::NextProblem, "Problems", "Next Problem", Some((NONE, Key::F8))),
     c(Md::PrevProblem, "Problems", "Previous Problem", Some((SHIFT, Key::F8))),
     c(Md::FixProblem, "Problems", "Quick Fix at Caret", Some((C, Key::Period))),
@@ -135,15 +145,18 @@ pub fn keys_label(cmd: &Cmd) -> String {
     };
     let mut s = String::new();
     if m.command {
-        s.push_str("Ctrl+");
+        s.push_str(if crate::ui::MAC { "Cmd+" } else { "Ctrl+" });
+    }
+    if m.ctrl {
+        s.push_str("Control+");
     }
     if m.alt {
-        s.push_str("Alt+");
+        s.push_str(if crate::ui::MAC { "Option+" } else { "Alt+" });
     }
     if m.shift {
         s.push_str("Shift+");
     }
-    s + &name
+    crate::ui::keys(&(s + &name)).into_owned()
 }
 
 /// `keys_label` of every command, built once (the palette wants `&'static str`).
@@ -170,12 +183,17 @@ impl App {
         let mut order: Vec<&Cmd> = COMMANDS.iter().filter(|x| x.key.is_some()).collect();
         order.sort_by_key(|x| {
             let m = x.key.unwrap().0;
-            std::cmp::Reverse(m.alt as u8 + m.shift as u8 + m.command as u8)
+            std::cmp::Reverse(m.alt as u8 + m.shift as u8 + m.command as u8 + m.ctrl as u8)
         });
         let mut fired = None;
         ctx.input_mut(|i| {
+            // Control+Option+Shift+arrows is the column selection, not a table command.
+            let column = i.modifiers.ctrl && i.modifiers.alt && i.modifiers.shift;
             for x in order {
                 let (m, k) = x.key.unwrap();
+                if column && matches!(k, Key::ArrowDown | Key::ArrowRight) {
+                    continue;
+                }
                 if i.consume_key(m, k) {
                     fired = Some(x.md);
                     break;
@@ -195,7 +213,7 @@ impl App {
             return self.toggle_preview(md, ctx);
         }
         if self.settings.markdown_view == "preview" {
-            return self.say("Switch to the source to edit (Ctrl+Shift+U)");
+            return self.say(crate::ui::keys("Switch to the source to edit (Ctrl+Shift+U)"));
         }
         let clip = || arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok();
         let Some(t) = self.tabs.get_mut(self.active) else { return };
@@ -405,7 +423,7 @@ impl App {
         }
         ui.separator();
         for (group, title) in SUBMENUS {
-            ui.menu_button(*title, |ui| {
+            super::submenu(ui, *title, |ui| {
                 ui.set_min_width(240.0);
                 for x in COMMANDS.iter().filter(|x| x.group == *group && !DIRECT.contains(&x.md)) {
                     item(ui, x);
@@ -490,7 +508,7 @@ impl App {
                 Some(p) if p.is_file() => {
                     self.open_paths(ctx, vec![p]);
                 }
-                _ => self.say(format!("Link target not found: {url}")),
+                _ => self.fail(format!("Link target not found: {url}")),
             }
         }
     }
@@ -503,15 +521,17 @@ impl App {
         let st = self.tabs[self.active].view.editor.md_state();
         let mode = self.settings.markdown_view.clone();
         let mut chosen = None;
-        egui::TopBottomPanel::top("format_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(6.0, 1.0))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("format_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: super::EDGE - FORMAT_PAD, right: 6.0, top: 3.0, bottom: 3.0 })).show(ctx, |ui| {
             egui::ScrollArea::horizontal().id_salt("format_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding = egui::vec2(FORMAT_PAD, 3.0);
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     use egui::RichText as R;
                     let mut b = |ui: &mut egui::Ui, text: R, md: Md, on: bool| {
                         let x = cmd_of(md);
                         let k = keys_label(x);
                         let tip = if k.is_empty() { x.label.to_owned() } else { format!("{} ({k})", x.label) };
-                        let btn = egui::Button::new(text).frame(false).selected(on).min_size(egui::vec2(28.0, 24.0));
+                        let btn = egui::Button::new(text).selected(on).min_size(egui::vec2(28.0, 24.0));
                         if ui.add(btn).on_hover_text(tip).clicked() {
                             chosen = Some(md);
                         }
@@ -538,10 +558,6 @@ impl App {
                     b(ui, R::new("\u{2014}"), Md::Rule, false);
                     b(ui, R::new("{ }").monospace(), Md::CodeBlock, false);
                     ui.separator();
-                    b(ui, R::new("Link"), Md::Link, false);
-                    b(ui, R::new("Image"), Md::Image, false);
-                    b(ui, R::new("Table"), Md::TableInsert, st.table);
-                    b(ui, R::new("Note"), Md::Footnote, false);
                     if st.table {
                         ui.separator();
                         b(ui, R::new("Align"), Md::TableFormat, false);
@@ -556,6 +572,9 @@ impl App {
         }
     }
 }
+
+/// Side padding of a toolbar button.
+const FORMAT_PAD: f32 = 6.0;
 
 fn cmd_of(md: Md) -> &'static Cmd {
     COMMANDS.iter().find(|x| x.md == md).expect("every Markdown command is in the table")

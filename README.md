@@ -37,6 +37,8 @@ SHA256 checksums. Details and first-start notes for macOS and Linux: [docs/DOWNL
 | Markdown formatting | bar below the menu, or `Ctrl+B`, `Ctrl+I`, `Ctrl+K`, `Ctrl+1..6` |
 | Settings | `Ctrl+,` |
 
+On macOS read `Cmd` for `Ctrl`; a few keys differ ([table](docs/SPECIFICATION.md#keys-that-differ-on-macos)).
+
 Command line: `notepadpve [options] [file[:line[:col]] ...]`, `-` reads standard input, `--wait` makes it usable as `$EDITOR`
 (see `notepadpve --help`).
 

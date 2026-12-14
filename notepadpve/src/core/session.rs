@@ -2,9 +2,13 @@
 //!
 //! Layout inside the store directory: `<doc_id>.txt` (UTF-8 text, line endings as in the
 //! buffer) and `session.json`, written last. All writes are atomic, so a crash leaves the
-//! previous consistent state. Prototype scope: one session directory per user (no
-//! multi-instance locks yet), undo history is not stored.
+//! previous consistent state. Undo history is not stored.
+//!
+//! The directory belongs to one running window at a time ([`Store::claim`]). A window that does
+//! not restore the saved session, or finds it taken, writes into a folder of its own below it
+//! ([`Store::window`]); what is left there is taken over by the next window that restores.
 
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -136,6 +140,14 @@ impl Store {
         let _ = std::fs::remove_file(self.backup_path(id));
     }
 
+    /// Move a backup that cannot be read into `into` under a name [`Store::prune`] leaves
+    /// alone, so the text is not lost. Returns the new path.
+    pub fn set_aside(&self, id: u64, into: &Store) -> io::Result<PathBuf> {
+        let to = into.dir.join(format!("damaged-{id}.txt"));
+        std::fs::rename(self.backup_path(id), &to)?;
+        Ok(to)
+    }
+
     /// Write the session file (call after the backups it refers to).
     pub fn write_session(&self, s: &SessionFile) -> io::Result<()> {
         create_private_dir(&self.dir)?;
@@ -157,6 +169,31 @@ impl Store {
         Ok(Some(s))
     }
 
+    /// Claim the folder for this window; the system releases it when the returned file is
+    /// dropped or the process ends. `Ok(None)`: another running window holds it.
+    pub fn claim(&self) -> io::Result<Option<File>> {
+        create_private_dir(&self.dir)?;
+        let f = File::options().write(true).create(true).truncate(false).open(self.dir.join("session.lock"))?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(f)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    /// The folder of one window that must not write into the saved session.
+    pub fn window(&self, id: u64) -> Store {
+        Store::new(self.dir.join(format!("window-{id}-{}", std::process::id())))
+    }
+
+    /// The window folders below this one, running or left over.
+    pub fn windows(&self) -> Vec<Store> {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut dirs: Vec<PathBuf> = rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("window-")).map(|e| e.path()).collect();
+        dirs.sort();
+        dirs.into_iter().map(Store::new).collect()
+    }
+
     /// Delete backups that the session no longer refers to (after discards).
     pub fn prune(&self, keep: &[u64]) {
         let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
@@ -170,8 +207,19 @@ impl Store {
         }
     }
 
-    /// "Clear all backups".
+    /// "Clear all backups": the session file and the backups, damaged ones too; the claim and
+    /// the window folders stay.
     pub fn clear(&self) {
+        let _ = std::fs::remove_file(self.session_path());
+        self.prune(&[]);
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
+        for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("damaged-")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+
+    /// Delete the whole folder.
+    pub fn remove(&self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -217,7 +265,7 @@ mod tests {
         assert_eq!(doc.meta.encoding, encoding_rs::WINDOWS_1252);
         assert_eq!(doc.meta.eol, Eol::CrLf);
         assert!(doc.meta.mixed_eol);
-        s.clear();
+        s.remove();
     }
 
     #[test]
@@ -230,7 +278,23 @@ mod tests {
         let f = SessionFile { schema: SCHEMA + 1, clean_exit: true, active: 0, next_untitled: 1, tabs: vec![] };
         std::fs::write(s.dir().join("session.json"), serde_json::to_vec(&f).unwrap()).unwrap();
         assert!(s.read_session().is_err());
+        s.remove();
+    }
+
+    #[test]
+    fn a_folder_is_claimed_by_one_holder_and_clear_keeps_the_claim() {
+        let s = store("claim");
+        let held = s.claim().unwrap().expect("free");
+        assert!(s.claim().unwrap().is_none(), "taken");
+        s.write_backup(1, "one").unwrap();
+        s.window(5).write_backup(2, "two").unwrap();
         s.clear();
+        assert!(s.read_backup(1).is_err());
+        assert!(s.claim().unwrap().is_none(), "still taken after clear");
+        assert_eq!(s.windows().len(), 1);
+        drop(held);
+        assert!(s.claim().unwrap().is_some());
+        s.remove();
     }
 
     #[test]

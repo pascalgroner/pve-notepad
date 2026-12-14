@@ -165,9 +165,18 @@ pub struct App {
     next_untitled: u32,
     stamp: u64,
     store: Option<Store>,
+    /// Held while this window owns the folder of `store`.
+    claim: Option<std::fs::File>,
+    /// Not the saved session but a folder of its own: nothing restores it at the next start.
+    own_folder: bool,
     dialog: Option<Dialog>,
     message: Option<String>,
+    /// The message reports a failure: the status bar shows only an error indicator.
+    message_error: bool,
+    message_open: bool,
     force_exit: bool,
+    /// The window close has already saved the session.
+    closed: bool,
     last_session_write: Instant,
     session_dirty: bool,
     /// Text zoom of the window in percent (applies to all tabs).
@@ -334,6 +343,16 @@ impl Tab {
     }
 }
 
+/// Put an unreadable backup out of reach of pruning. Returns the status note and whether the
+/// file was moved.
+fn keep_damaged(from: &Store, into: &Store, st: &TabState) -> (String, bool) {
+    let name = st.path.as_deref().unwrap_or("an untitled document");
+    match from.set_aside(st.doc_id, into) {
+        Ok(to) => (format!("backup of {name} cannot be read; kept as {}", to.display()), true),
+        Err(e) => (format!("backup of {name} cannot be read and could not be moved: {e}"), false),
+    }
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, opts: Options) -> App {
         let seed = to_ms(SystemTime::now()) as u64;
@@ -344,10 +363,15 @@ impl App {
             next_untitled: 1,
             stamp: 0,
             store: Some(Store::new(opts.paths.hot_exit_dir())),
+            claim: None,
+            own_folder: false,
             dialog: None,
             message: None,
+            message_error: false,
+            message_open: false,
             menu_need: 0.0,
             force_exit: false,
+            closed: false,
             last_session_write: Instant::now(),
             session_dirty: true,
             zoom: opts.settings.zoom,
@@ -383,9 +407,7 @@ impl App {
         let _ = DEFAULT_ENCODING.set(opts.settings.encoding());
         app.reload_themes();
         crate::applog::info(&format!("session start: dir={} portable={} ask_on_close={}", opts.paths.dir.display(), opts.paths.portable, opts.settings.ask_on_close));
-        if opts.restore && opts.settings.restore_session {
-            app.restore_session(ctx);
-        }
+        app.open_session(ctx, opts.restore && opts.settings.restore_session);
         let mut ids = app.open_targets(ctx, opts.targets);
         if let Some(text) = opts.stdin_text {
             ids.extend(app.open_stdin(text));
@@ -413,6 +435,13 @@ impl App {
         let msg = msg.into();
         crate::applog::info(&msg);
         self.message = Some(msg);
+        self.message_error = false;
+    }
+
+    /// Like `say` for something that went wrong.
+    fn fail(&mut self, msg: impl Into<String>) {
+        self.say(msg);
+        self.message_error = true;
     }
 
     /// Write the settings file when a value changed (checked about once a second).
@@ -478,6 +507,9 @@ impl App {
                 v.selection.bg_fill = c(theme.selection);
                 v.selection.stroke.color = c(theme.text);
                 v.hyperlink_color = c(theme.accent);
+                let text = c(theme.text);
+                v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, text.gamma_multiply(0.22));
+                v.widgets.inactive.weak_bg_fill = text.gamma_multiply(0.05);
             });
             self.view_colors = ViewColors::from_theme(&theme);
             self.editor_bg = egui::Color32::from_rgb(theme.background.0, theme.background.1, theme.background.2);
@@ -606,7 +638,7 @@ impl App {
                 continue;
             }
             if !p.exists() {
-                self.say(format!("{}: file not found", p.display()));
+                self.fail(format!("{}: file not found", p.display()));
                 continue;
             }
             self.note_recent(&p);
@@ -701,7 +733,7 @@ impl App {
         let t = &mut self.tabs[i];
         let same_path = t.path.as_deref() == Some(path.as_path());
         if t.view.editor.doc.meta.had_decode_errors && same_path && enc.is_none() {
-            self.say("Not saved: the file had undecodable bytes; use Save As to write a copy.");
+            self.fail("Not saved: the file had undecodable bytes; use Save As to write a copy.");
             return false;
         }
         let old_meta = t.view.editor.doc.meta.clone();
@@ -715,7 +747,7 @@ impl App {
             Err(err) => {
                 t.view.editor.doc.meta = old_meta;
                 let shown: Vec<String> = err.first.iter().take(3).map(|(pos, c)| format!("'{c}' at char {pos}")).collect();
-                self.say(format!("Not saved: cannot be represented in that encoding: {}", shown.join(", ")));
+                self.fail(format!("Not saved: cannot be represented in that encoding: {}", shown.join(", ")));
                 return false;
             }
         };
@@ -740,7 +772,7 @@ impl App {
             }
             Err(err) => {
                 self.tabs[i].view.editor.doc.meta = old_meta;
-                self.say(format!("Save failed: {err}"));
+                self.fail(format!("Save failed: {err}"));
                 false
             }
         }
@@ -749,14 +781,21 @@ impl App {
     // ---- hot exit ----
 
     fn hot_exit_blocker(&self) -> Option<String> {
-        if self.settings.ask_on_close {
-            return Some(String::new()); // no problem to report, just ask
+        // Just ask when told to, or when the next start would not bring the text back by itself.
+        if self.settings.ask_on_close || self.own_folder || !self.settings.restore_session {
+            return Some(String::new()); // no problem to report
         }
         if self.store.is_none() {
             return Some("no data directory for backups".into());
         }
         let big = self.tabs.iter().find(|t| t.needs_backup() && t.view.editor.len() > BACKUP_SIZE_CAP_CHARS)?;
         Some(format!("{} is too large for hot exit", big.name()))
+    }
+
+    /// Whether closing the app now would show the Save / Don't save prompt.
+    #[cfg(any(test, target_os = "macos"))]
+    fn must_ask_before_quit(&self) -> bool {
+        self.tabs.iter().any(Tab::dirty) && self.hot_exit_blocker().is_some()
     }
 
     /// Write the session file and (optionally) the backups of all unsaved tabs.
@@ -807,14 +846,159 @@ impl App {
         Ok(())
     }
 
-    fn restore_session(&mut self, ctx: &egui::Context) {
-        let Some(store) = &self.store else { return };
+    /// Decide where this window keeps its backups. The saved session is written only by the
+    /// one window that restored it; every other one gets a folder of its own, so nothing it
+    /// does can overwrite or prune the backups of another.
+    fn open_session(&mut self, ctx: &egui::Context, restore: bool) {
+        let Some(main) = &self.store else { return };
+        if restore {
+            match main.claim() {
+                Ok(Some(claim)) => {
+                    self.claim = Some(claim);
+                    if self.restore_session(ctx) {
+                        self.recover_windows(ctx);
+                        return;
+                    }
+                    self.claim = None; // unreadable: left as it is
+                }
+                Ok(None) => self.say("Another window has the saved session; this one keeps its own backups"),
+                Err(e) => {
+                    // No locks on this drive: work as the only window.
+                    crate::applog::warn(&format!("session folder not locked: {e}"));
+                    if self.restore_session(ctx) {
+                        return;
+                    }
+                }
+            }
+        }
+        let Some(main) = &self.store else { return };
+        let own = main.window(self.next_id);
+        match own.claim() {
+            Ok(claim) => self.claim = claim,
+            Err(e) => crate::applog::warn(&format!("window folder not locked: {e}")),
+        }
+        self.own_folder = true;
+        self.store = Some(own);
+    }
+
+    /// Take over the unsaved text that windows with a folder of their own left behind (crash,
+    /// kill, logout). Folders of running windows are claimed and stay untouched.
+    fn recover_windows(&mut self, ctx: &egui::Context) {
+        let Some(main) = &self.store else { return };
+        let main = Store::new(main.dir().to_path_buf());
+        let mut recovered = 0usize;
+        let mut notes: Vec<String> = Vec::new();
+        for folder in main.windows() {
+            let Ok(Some(claim)) = folder.claim() else { continue };
+            let Ok(Some(left)) = folder.read_session() else { continue };
+            let mut complete = true;
+            let mut taken = Vec::new();
+            for st in left.tabs.iter().filter(|t| t.dirty) {
+                match folder.read_backup(st.doc_id) {
+                    Ok(text) => {
+                        let mut st = st.clone();
+                        if st.path.is_none() {
+                            st.untitled = Some(self.next_untitled);
+                            self.next_untitled += 1;
+                        }
+                        self.restore_unsaved(&st, &text);
+                        taken.push(st.doc_id);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        let (note, moved) = keep_damaged(&folder, &main, st);
+                        notes.push(note);
+                        complete &= moved;
+                    }
+                }
+            }
+            // Only remove backups once their text is in the saved session.
+            if !taken.is_empty() {
+                recovered += taken.len();
+                if let Err(e) = self.persist(false, true) {
+                    crate::applog::warn(&format!("recovered text not yet stored: {e}"));
+                    continue;
+                }
+            }
+            // What was taken over is not taken again.
+            taken.iter().for_each(|&id| folder.remove_backup(id));
+            drop(claim);
+            if complete {
+                folder.remove();
+            }
+        }
+        if recovered > 0 {
+            ctx.request_repaint();
+            notes.insert(0, format!("Recovered {recovered} unsaved document(s) from another window"));
+        }
+        if !notes.is_empty() {
+            if let Some(m) = self.message.take() {
+                notes.insert(0, m);
+            }
+            self.say(notes.join("; "));
+        }
+    }
+
+    /// One dirty tab of a session file, with its backed-up text.
+    fn restore_unsaved(&mut self, st: &TabState, text: &str) {
+        let path = st.path.as_ref().map(PathBuf::from);
+        let id = self.alloc_id();
+        let mut t = Tab::new(id, st.untitled.unwrap_or(0), Editor::new(st.document(text)));
+        t.view.editor.mark_dirty();
+        let len = t.view.editor.len();
+        t.view.editor.sel.anchor = st.anchor.min(len);
+        t.view.editor.sel.head = st.head.min(len);
+        t.view.follow_caret = true;
+        t.loaded_len = st.base_len.unwrap_or(0);
+        t.base_mtime = st.base_mtime_ms.map(|ms| UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64));
+        if let Some(p) = &path {
+            match std::fs::metadata(p) {
+                Ok(m) => {
+                    let changed = st.base_len != Some(m.len()) || m.modified().ok().map(to_ms) != st.base_mtime_ms;
+                    if changed {
+                        t.banner = Some(Banner::DiskChanged("The file changed on disk since your unsaved edits.".into()));
+                    }
+                }
+                Err(_) => t.banner = Some(Banner::DiskChanged("The file no longer exists on disk.".into())),
+            }
+        }
+        t.path = path;
+        self.tabs.push(t);
+    }
+
+    /// "Clear hot-exit backups": this window's and those left over; never a running window's.
+    fn clear_backups(&mut self) {
+        let Some(s) = &self.store else { return };
+        s.clear();
+        if !self.own_folder {
+            for folder in s.windows() {
+                if let Ok(Some(claim)) = folder.claim() {
+                    drop(claim);
+                    folder.remove();
+                }
+            }
+        }
+    }
+
+    /// At exit: a window folder without unsaved text has nothing to keep.
+    fn drop_own_folder(&mut self) {
+        if self.own_folder && !self.tabs.iter().any(Tab::needs_backup) {
+            self.claim = None;
+            if let Some(s) = self.store.take() {
+                s.remove();
+            }
+        }
+    }
+
+    /// `false`: there is a session file that cannot be read, and it must not be written over.
+    fn restore_session(&mut self, ctx: &egui::Context) -> bool {
+        let Some(store) = &self.store else { return true };
         let session = match store.read_session() {
             Ok(Some(s)) => s,
-            Ok(None) => return,
+            Ok(None) => return true,
             Err(e) => {
-                self.say(format!("Session not restored: {e}"));
-                return;
+                self.fail(format!("Session not restored: {e}"));
+                return false;
             }
         };
         self.next_untitled = session.next_untitled.max(1);
@@ -826,29 +1010,13 @@ impl App {
                 let text = self.store.as_ref().map(|s| s.read_backup(st.doc_id));
                 match text {
                     Some(Ok(text)) => {
-                        let id = self.alloc_id();
-                        let mut t = Tab::new(id, st.untitled.unwrap_or(0), Editor::new(st.document(&text)));
-                        t.view.editor.mark_dirty();
-                        let len = t.view.editor.len();
-                        t.view.editor.sel.anchor = st.anchor.min(len);
-                        t.view.editor.sel.head = st.head.min(len);
-                        t.view.follow_caret = true;
-                        t.loaded_len = st.base_len.unwrap_or(0);
-                        t.base_mtime = st.base_mtime_ms.map(|ms| UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64));
-                        if let Some(p) = &path {
-                            match std::fs::metadata(p) {
-                                Ok(m) => {
-                                    let changed = st.base_len != Some(m.len()) || m.modified().ok().map(to_ms) != st.base_mtime_ms;
-                                    if changed {
-                                        t.banner = Some(Banner::DiskChanged("The file changed on disk since your unsaved edits.".into()));
-                                    }
-                                }
-                                Err(_) => t.banner = Some(Banner::DiskChanged("The file no longer exists on disk.".into())),
-                            }
-                        }
-                        t.path = path;
-                        self.tabs.push(t);
+                        self.restore_unsaved(st, &text);
                         restored += 1;
+                    }
+                    Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
+                        if let Some(s) = &self.store {
+                            notes.push(keep_damaged(s, s, st).0);
+                        }
                     }
                     _ => notes.push(format!("backup of {} is missing", st.path.as_deref().unwrap_or("an untitled document"))),
                 }
@@ -880,6 +1048,7 @@ impl App {
         if !msg.is_empty() {
             self.say(msg);
         }
+        true
     }
 
     fn tick_backups(&mut self) {
@@ -919,7 +1088,7 @@ impl App {
             self.session_dirty = false;
             self.last_session_write = now;
             if let Err(e) = self.persist(false, false) {
-                self.say(format!("Hot exit backup failed: {e}"));
+                self.fail(format!("Hot exit backup failed: {e}"));
             }
         }
     }
@@ -957,7 +1126,7 @@ impl App {
                     self.close_tab(i);
                 }
             }
-            self.say(msg);
+            self.fail(msg);
         }
     }
 
@@ -1013,7 +1182,7 @@ impl App {
 
     fn poll_follow(&mut self, ctx: &egui::Context) {
         let mut any = false;
-        let mut notes: Vec<String> = Vec::new();
+        let mut notes: Vec<(String, bool)> = Vec::new(); // (text, is a failure)
         for t in &mut self.tabs {
             if !t.follow || t.loading.is_some() {
                 continue;
@@ -1037,17 +1206,21 @@ impl App {
                 Ok(Poll::Truncated) => {
                     t.follower = None;
                     t.loading = Some(spawn_load(ctx, path, None));
-                    notes.push("File was truncated or rotated: reloading".to_owned());
+                    notes.push(("File was truncated or rotated: reloading".to_owned(), false));
                 }
                 Err(err) => {
                     t.follow = false;
                     t.follower = None;
-                    notes.push(format!("Follow stopped: {err}"));
+                    notes.push((format!("Follow stopped: {err}"), true));
                 }
             }
         }
-        for n in notes {
-            self.say(n);
+        for (note, failed) in notes {
+            if failed {
+                self.fail(note);
+            } else {
+                self.say(note);
+            }
         }
         if any {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1082,10 +1255,12 @@ impl App {
             palette_key = i.consume_key(cs, Key::P);
             quick_key = i.consume_key(c, Key::P);
             help_key = i.consume_key(Modifiers::NONE, Key::F1);
-            prev = i.consume_key(cs, Key::Tab);
-            next_mru = i.consume_key(c, Key::Tab);
+            // The real Ctrl key on macOS too: the system takes Cmd+Tab.
+            let tab = if crate::ui::MAC { Modifiers::CTRL } else { c };
+            prev = i.consume_key(tab | Modifiers::SHIFT, Key::Tab);
+            next_mru = i.consume_key(tab, Key::Tab);
             let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-            let m = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::ALT };
+            let m = alt_command();
             for (n, k) in keys.iter().enumerate().filter(|_| !quick_open) {
                 if i.consume_key(m, *k) {
                     jump = Some(n);
@@ -1214,27 +1389,36 @@ impl App {
         let (mut enclose, mut tag, mut ins_dt, mut ins_date, mut ins_name, mut ins_path, mut ins_enc) = (false, false, false, false, false, false, false);
         ctx.input_mut(|i| {
             // Longest modifier set first (see handle_shortcuts).
-            fold_all_key = i.consume_key(c | Modifiers::ALT, Key::F);
+            let ca = c | Modifiers::ALT;
+            let mac = crate::ui::MAC;
+            fold_all_key = i.consume_key(if mac { ca | Modifiers::SHIFT } else { ca }, Key::F);
+            repl = if mac { i.consume_key(ca, Key::F) } else { i.consume_key(c, Key::H) };
             find = i.consume_key(c, Key::F);
-            repl = i.consume_key(c, Key::H);
             sel_prev = i.consume_key(c | Modifiers::SHIFT, Key::F3);
             sel_next = i.consume_key(c, Key::F3);
             prev = i.consume_key(Modifiers::SHIFT, Key::F3);
             next = i.consume_key(Modifiers::NONE, Key::F3);
-            goto = i.consume_key(c, Key::G);
+            if mac {
+                // Cmd+G / Cmd+Shift+G find again, Cmd+L goes to a line.
+                prev |= i.consume_key(c | Modifiers::SHIFT, Key::G);
+                next |= i.consume_key(c, Key::G);
+                goto = i.consume_key(c, Key::L);
+            } else {
+                goto = i.consume_key(c, Key::G);
+            }
             copy_add = i.consume_key(c, Key::E);
-            modify = i.consume_key(Modifiers::ALT, Key::M);
-            align = i.consume_key(Modifiers::ALT, Key::J);
-            enclose = i.consume_key(Modifiers::ALT, Key::Q);
+            modify = i.consume_key(alt_command(), Key::M);
+            align = i.consume_key(alt_command(), Key::J);
+            enclose = i.consume_key(alt_command(), Key::Q);
             comment_key = i.consume_key(c, Key::Q) || i.consume_key(c, Key::Slash);
-            column = i.consume_key(Modifiers::ALT, Key::C);
-            wrap_key = i.consume_key(Modifiers::ALT, Key::Z);
+            column = i.consume_key(alt_command(), Key::C);
+            wrap_key = i.consume_key(alt_command(), Key::Z);
             fold_key = i.consume_key(c | Modifiers::SHIFT, Key::OpenBracket);
             bm_clear = i.consume_key(c | Modifiers::SHIFT, Key::F2);
             bm_toggle = i.consume_key(c, Key::F2);
             bm_prev = i.consume_key(Modifiers::SHIFT, Key::F2);
             bm_next = i.consume_key(Modifiers::NONE, Key::F2);
-            tag = i.consume_key(Modifiers::ALT, Key::X);
+            tag = i.consume_key(alt_command(), Key::X);
             ins_date = i.consume_key(c | Modifiers::SHIFT, Key::F5);
             ins_dt = i.consume_key(c, Key::F5);
             ins_path = i.consume_key(c | Modifiers::SHIFT, Key::F9);
@@ -1380,11 +1564,11 @@ impl App {
         egui::TopBottomPanel::top("menu").frame(menu_frame(ctx)).show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 // Roomier menu titles (like the Windows menus); "File" lines up with the first tab's name.
-                ui.spacing_mut().button_padding.x = 10.0;
+                ui.spacing_mut().button_padding.x = MENU_PAD;
                 // Too narrow for all menus side by side: they collapse into one hamburger menu.
                 let narrow = ctx.screen_rect().width() < self.menu_need + 24.0;
                 if narrow {
-                    ui.menu_button("\u{2630}", |ui| self.menus(ui, ctx));
+                    ui.menu_button("\u{2630}", |ui| self.menus(ui, ctx)).response.on_hover_text("Menu");
                 } else {
                     let x0 = ui.cursor().left();
                     self.menus(ui, ctx);
@@ -1397,7 +1581,7 @@ impl App {
     /// The top-level menus (side by side in the bar, or nested inside the hamburger menu).
     fn menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let a = self.active;
-                ui.menu_button("File", |ui| {
+                submenu(ui, "File", |ui| {
                     ui.set_min_width(230.0);
                     if ui.add(mi("Command Palette…", "Ctrl+Shift+P")).clicked() {
                         ui.close_menu();
@@ -1416,7 +1600,37 @@ impl App {
                         ui.close_menu();
                         self.open_quick(ctx);
                     }
-                    ui.menu_button("Open Recent", |ui| self.recent_menu(ui, ctx));
+                    submenu(ui, "Open Recent", |ui| self.recent_menu(ui, ctx));
+                    submenu(ui, "Reload as", |ui| {
+                        for (label, name, _) in ENCODINGS {
+                            if ui.button(*label).clicked() {
+                                ui.close_menu();
+                                if let Some(e) = Encoding::for_label(name.as_bytes()) {
+                                    self.reload_as(ctx, a, e);
+                                }
+                            }
+                        }
+                    });
+                    submenu(ui, "Save with encoding", |ui| {
+                        for (label, name, bom) in ENCODINGS {
+                            if ui.button(*label).clicked() {
+                                ui.close_menu();
+                                if let Some(e) = Encoding::for_label(name.as_bytes()) {
+                                    self.save_tab(a, false, Some((e, *bom)));
+                                }
+                            }
+                        }
+                    });
+                    submenu(ui, "Convert line endings", |ui| {
+                        for eol in [Eol::CrLf, Eol::Lf, Eol::Cr] {
+                            if ui.button(eol.label()).clicked() {
+                                ui.close_menu();
+                                if let Some(t) = self.tabs.get_mut(a) {
+                                    t.view.editor.convert_eol(eol);
+                                }
+                            }
+                        }
+                    });
                     if ui.add(mi("Save", "Ctrl+S")).clicked() {
                         ui.close_menu();
                         self.save_tab(a, false, None);
@@ -1436,9 +1650,7 @@ impl App {
                     }
                     if ui.button("Clear hot-exit backups").clicked() {
                         ui.close_menu();
-                        if let Some(s) = &self.store {
-                            s.clear();
-                        }
+                        self.clear_backups();
                         self.session_dirty = true;
                         self.say("Backups cleared (they are written again for unsaved tabs)");
                         for t in &mut self.tabs {
@@ -1454,7 +1666,7 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
-                ui.menu_button("Edit", |ui| {
+                submenu(ui, "Edit", |ui| {
                     ui.set_min_width(230.0);
                     let a = self.active;
                     let Some(t) = self.tabs.get_mut(a) else { return };
@@ -1494,7 +1706,7 @@ impl App {
                     }
                     ui.separator();
                     let ed = &mut t.view.editor;
-                    if ui.add(mi("Paste as Plain Text", "Ctrl+Shift+V")).on_hover_text("Ctrl+Shift+V pastes the clipboard as unformatted text").clicked() {
+                    if ui.add(mi("Paste as Plain Text", "Ctrl+Shift+V")).on_hover_text(crate::ui::keys("Ctrl+Shift+V pastes the clipboard as unformatted text")).clicked() {
                         match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
                             Ok(text) => ed.insert(&crate::core::eol::convert(&text, ed.doc.meta.eol)),
                             Err(e) => crate::applog::warn(&format!("paste failed: {e}")),
@@ -1502,7 +1714,7 @@ impl App {
                         ui.close_menu();
                     }
                     ui.add_enabled_ui(!self.clip_history.is_empty(), |ui| {
-                        ui.menu_button("Paste from History", |ui| {
+                        submenu(ui, "Paste from History", |ui| {
                             ui.set_min_width(260.0);
                             let mut pick = None;
                             for (i, h) in self.clip_history.iter().enumerate() {
@@ -1531,7 +1743,7 @@ impl App {
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.menu_button("Insert", |ui| {
+                    submenu(ui, "Insert", |ui| {
                         for (label, key, what) in [
                             ("Date and Time", "Ctrl+F5", Insert::DateTime),
                             ("Date", "Ctrl+Shift+F5", Insert::Date),
@@ -1555,7 +1767,7 @@ impl App {
                         ui.close_menu();
                     }
                 });
-                ui.menu_button("Lines", |ui| {
+                submenu(ui, "Lines", |ui| {
                     ui.set_min_width(230.0);
                     let a = self.active;
                     let Some(t) = self.tabs.get_mut(a) else { return };
@@ -1591,7 +1803,7 @@ impl App {
                         ui.close_menu();
                     }
                 });
-                ui.menu_button("Bookmarks", |ui| {
+                submenu(ui, "Bookmarks", |ui| {
                     ui.set_min_width(230.0);
                     let n = self.tabs.get(self.active).map_or(0, |t| t.view.editor.bookmarks.len());
                     let mut act = None;
@@ -1614,7 +1826,7 @@ impl App {
                         self.bookmark_action(a);
                     }
                 });
-                ui.menu_button("Manipulation", |ui| {
+                submenu(ui, "Manipulation", |ui| {
                     ui.set_min_width(230.0);
                     let a = self.active;
                     if self.tabs.get(a).is_none() {
@@ -1629,7 +1841,7 @@ impl App {
                         ed.convert_case(false);
                         ui.close_menu();
                     }
-                    ui.menu_button("Convert", |ui| {
+                    submenu(ui, "Convert", |ui| {
                         use crate::core::textops::TextOp;
                         let ed = &mut self.tabs[a].view.editor;
                         for (label, op) in [
@@ -1651,9 +1863,9 @@ impl App {
                             }
                         }
                     });
-                    ui.menu_button("Clean Up Text", |ui| self.clean_menu(ui));
+                    submenu(ui, "Clean Up Text", |ui| self.clean_menu(ui));
                     ui.separator();
-                    if ui.add(mi("Toggle Line Comment", "Ctrl+Q")).clicked() {
+                    if ui.add(mi("Toggle Line Comment", "Ctrl+/")).clicked() {
                         ui.close_menu();
                         self.comment_action(false);
                     }
@@ -1662,7 +1874,7 @@ impl App {
                         self.comment_action(true);
                     }
                     ui.separator();
-                    ui.menu_button("Enclose Selection", |ui| {
+                    submenu(ui, "Enclose Selection", |ui| {
                         let ed = &mut self.tabs[a].view.editor;
                         for (before, after) in [("\"", "\""), ("'", "'"), ("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"), ("`", "`"), ("<b>", "</b>"), ("<i>", "</i>")] {
                             if ui.button(format!("{before} … {after}")).clicked() {
@@ -1685,7 +1897,7 @@ impl App {
                         ui.close_menu();
                     }
                 });
-                ui.menu_button("Formatting", |ui| {
+                submenu(ui, "Formatting", |ui| {
                     use crate::core::textops::LineOp;
                     ui.set_min_width(230.0);
                     let a = self.active;
@@ -1726,7 +1938,7 @@ impl App {
                         }
                     }
                 });
-                ui.menu_button("Sort", |ui| {
+                submenu(ui, "Sort", |ui| {
                     use crate::core::textops::LineOp;
                     ui.set_min_width(230.0);
                     let a = self.active;
@@ -1760,17 +1972,17 @@ impl App {
                     });
                     ui.label(egui::RichText::new("Selected lines, or all lines if nothing is selected").weak().small());
                 });
-                ui.menu_button("Column", |ui| {
+                submenu(ui, "Column", |ui| {
                     ui.set_min_width(230.0);
                     let a = self.active;
                     if self.tabs.get(a).is_none() {
                         return;
                     }
                     let mut on = self.tabs[a].view.column_mode;
-                    if ui.checkbox(&mut on, "Column mode  (Alt+C)").changed() {
+                    if check_item(ui, &mut on, "Column mode", "Alt+C").changed() {
                         self.set_column_mode(a, on);
                     }
-                    ui.label(egui::RichText::new("Alt+drag or Shift+Alt+arrows").weak().small());
+                    ui.label(egui::RichText::new(crate::ui::keys("Alt+drag or Alt+Shift+arrows")).weak().small());
                     ui.separator();
                     let has_box = self.tabs[a].view.editor.column.is_some();
                     ui.add_enabled_ui(has_box, |ui| {
@@ -1820,12 +2032,12 @@ impl App {
                 });
                 // Tool menus follow the language of the tab.
                 if self.active_is_markdown() {
-                    ui.menu_button("Markdown", |ui| self.markdown_menu(ui));
+                    submenu(ui, "Markdown", |ui| self.markdown_menu(ui));
                 }
                 if self.active_is_sql() {
-                    ui.menu_button("SQL", |ui| self.sql_menu(ui));
+                    submenu(ui, "SQL", |ui| self.sql_menu(ui));
                 }
-                ui.menu_button("Language", |ui| {
+                submenu(ui, "Language", |ui| {
                     use crate::core::highlight::LANGS;
                     ui.set_min_width(200.0);
                     let a = self.active;
@@ -1851,48 +2063,15 @@ impl App {
                         pick(ui, i);
                     }
                     ui.separator();
-                    ui.menu_button("More languages", |ui| {
+                    submenu(ui, "More languages", |ui| {
                         for i in (0..LANGS.len()).filter(|&i| !COMMON.contains(&LANGS[i].name)) {
                             pick(ui, i);
                         }
                     });
                 });
-                ui.menu_button("Encoding", |ui| {
+                submenu(ui, "View", |ui| {
                     ui.set_min_width(230.0);
-                    ui.menu_button("Reload as", |ui| {
-                        for (label, name, _) in ENCODINGS {
-                            if ui.button(*label).clicked() {
-                                ui.close_menu();
-                                if let Some(e) = Encoding::for_label(name.as_bytes()) {
-                                    self.reload_as(ctx, a, e);
-                                }
-                            }
-                        }
-                    });
-                    ui.menu_button("Save with encoding", |ui| {
-                        for (label, name, bom) in ENCODINGS {
-                            if ui.button(*label).clicked() {
-                                ui.close_menu();
-                                if let Some(e) = Encoding::for_label(name.as_bytes()) {
-                                    self.save_tab(a, false, Some((e, *bom)));
-                                }
-                            }
-                        }
-                    });
-                    ui.menu_button("Convert line endings", |ui| {
-                        for eol in [Eol::CrLf, Eol::Lf, Eol::Cr] {
-                            if ui.button(eol.label()).clicked() {
-                                ui.close_menu();
-                                if let Some(t) = self.tabs.get_mut(a) {
-                                    t.view.editor.convert_eol(eol);
-                                }
-                            }
-                        }
-                    });
-                });
-                ui.menu_button("View", |ui| {
-                    ui.set_min_width(230.0);
-                    ui.menu_button("Zoom", |ui| {
+                    submenu(ui, "Zoom", |ui| {
                         if ui.add(mi("Zoom In", "Ctrl++")).clicked() {
                             self.zoom = zoom::zoom_in(self.zoom);
                         }
@@ -1905,7 +2084,7 @@ impl App {
                         }
                     });
                     ui.separator();
-                    ui.menu_button("Theme", |ui| {
+                    submenu(ui, "Theme", |ui| {
                         let mut pick: Option<String> = None;
                         let mut item = |ui: &mut egui::Ui, key: &str, label: &str, cur: &str| {
                             if ui.selectable_label(cur == key, label).clicked() {
@@ -1927,7 +2106,7 @@ impl App {
                             self.settings.theme = p;
                         }
                     });
-                    ui.add(egui::Checkbox::new(&mut self.settings.word_wrap, "Word wrap  (Alt+Z)"));
+                    check_item(ui, &mut self.settings.word_wrap, "Word wrap", "Alt+Z");
                     ui.checkbox(&mut self.settings.folding, "Folding");
                     ui.add_enabled_ui(self.settings.folding, |ui| {
                         let a = self.active;
@@ -1951,7 +2130,7 @@ impl App {
                         }
                     });
                     ui.checkbox(&mut self.settings.highlight_syntax, "Syntax highlighting");
-                    ui.menu_button("Show", |ui| {
+                    submenu(ui, "Show", |ui| {
                         ui.checkbox(&mut self.settings.indent_guides, "Indent guides");
                         ui.checkbox(&mut self.settings.match_braces, "Matching brackets");
                         ui.checkbox(&mut self.settings.show_whitespace, "Whitespace and tabs");
@@ -1968,7 +2147,7 @@ impl App {
                         self.line_numbers = numbers;
                     }
                     let mut follow = self.tabs.get(a).is_some_and(|t| t.follow);
-                    if ui.checkbox(&mut follow, "Follow file (Ctrl+Shift+F)").clicked() {
+                    if check_item(ui, &mut follow, "Follow file", "Ctrl+Shift+F").clicked() {
                         self.toggle_follow(a);
                     }
                     if ui.add(mi("Next tab (most recently used)", "Ctrl+Tab")).clicked() {
@@ -1980,7 +2159,7 @@ impl App {
                         self.switch_visual(-1);
                     }
                 });
-                ui.menu_button("Help", |ui| {
+                submenu(ui, "Help", |ui| {
                     if ui.add(mi("Keyboard Shortcuts", "F1")).clicked() {
                         ui.close_menu();
                         self.open_shortcuts();
@@ -1997,24 +2176,24 @@ impl App {
         let a = self.active;
             let Some(t) = self.tabs.get(a) else { return };
             let (can_undo, can_redo, follow, dirty) = (t.view.editor.can_undo(), t.view.editor.can_redo(), t.follow, t.view.editor.is_dirty());
-            if icon_button(ui, '\u{E721}', "Find", "Find (Ctrl+F)", true, false) {
+            if icon_button(ui, '\u{E721}', "Find (Ctrl+F)", true, false) {
                 let t = &mut self.tabs[a];
                 self.find.open_panel(&t.view, false);
             }
-            if icon_button(ui, '\u{E81C}', "Follow", "Follow file (Ctrl+Shift+F)", true, follow) {
+            if icon_button(ui, '\u{E81C}', "Follow file (Ctrl+Shift+F)", true, follow) {
                 self.toggle_follow(a);
             }
             let column = self.tabs[a].view.column_mode;
-            if icon_button(ui, '\u{E8A1}', "Column", "Column mode (Alt+C)", true, column) {
+            if icon_button(ui, '\u{E8A1}', "Column mode (Alt+C)", true, column) {
                 self.set_column_mode(a, !column);
             }
-            if icon_button(ui, '\u{E7A6}', "Redo", "Redo (Ctrl+Y)", can_redo, false) {
+            if icon_button(ui, '\u{E7A6}', "Redo (Ctrl+Y)", can_redo, false) {
                 self.tabs[a].view.editor.redo();
             }
-            if icon_button(ui, '\u{E7A7}', "Undo", "Undo (Ctrl+Z)", can_undo, false) {
+            if icon_button(ui, '\u{E7A7}', "Undo (Ctrl+Z)", can_undo, false) {
                 self.tabs[a].view.editor.undo();
             }
-            if icon_button(ui, '\u{E74E}', "Save", "Save (Ctrl+S)", dirty || self.tabs[a].path.is_none(), false) {
+            if icon_button(ui, '\u{E74E}', "Save (Ctrl+S)", dirty || self.tabs[a].path.is_none(), false) {
                 self.save_tab(a, false, None);
             }
     }
@@ -2097,7 +2276,7 @@ impl App {
                             });
                         }
                         ui.add_space(6.0);
-                        if ui.add(egui::Button::new("+").frame(false).min_size(egui::vec2(24.0, 24.0))).clicked() {
+                        if ui.add(egui::Button::new("+").min_size(egui::vec2(24.0, 24.0))).on_hover_text(crate::ui::keys("New tab (Ctrl+N)")).clicked() {
                             new_tab = true;
                         }
                     });
@@ -2160,7 +2339,7 @@ impl App {
                     t.view.editor.mark_saved();
                     t.loading = Some(spawn_load(ctx, p, None));
                 } else {
-                    self.say("The file no longer exists");
+                    self.fail("The file no longer exists");
                 }
             }
         }
@@ -2172,6 +2351,7 @@ impl App {
     fn status_bar(&mut self, ctx: &egui::Context) {
         let a = self.active;
         egui::TopBottomPanel::bottom("status").frame(bar_frame(ctx)).show(ctx, |ui| {
+            compact_status_style(ui);
             if ctx.screen_rect().width() < 820.0 {
                 // Narrow window: the zoom control gets its own row above the info line.
                 let w = ui.available_width();
@@ -2196,7 +2376,7 @@ impl App {
         if r.on_hover_text("Click to reset to 100%").clicked() {
             self.zoom = zoom::DEFAULT;
         }
-        if ui.small_button("+").clicked() {
+        if ui.small_button("+").on_hover_text(crate::ui::keys("Zoom in (Ctrl++)")).clicked() {
             self.zoom = zoom::zoom_in(self.zoom);
         }
         ui.spacing_mut().slider_width = 110.0;
@@ -2204,7 +2384,7 @@ impl App {
         if ui.add(egui::Slider::new(&mut t, 0.0..=1.0).show_value(false).trailing_fill(false)).changed() {
             self.zoom = zoom::from_slider(t);
         }
-        if ui.small_button("−").clicked() {
+        if ui.small_button("−").on_hover_text(crate::ui::keys("Zoom out (Ctrl+-)")).clicked() {
             self.zoom = zoom::zoom_out(self.zoom);
         }
     }
@@ -2227,7 +2407,7 @@ impl App {
                     String::new()
                 };
                 ui.label(format!(
-                    "{sel}Ln {}, Col {} | {} lines | {}{}{} | {}{}{}{}",
+                    "{sel}Ln {}, Col {} | {} lines | {}{}{} | {}{}{}",
                     e.line_of(head) + 1,
                     e.column_of(head) + 1,
                     e.line_count(),
@@ -2240,8 +2420,7 @@ impl App {
                     if m.bom == Bom::None { "" } else { " BOM" },
                     m.eol,
                     if m.mixed_eol { " (mixed)" } else { "" },
-                    if e.is_dirty() { " | modified" } else { "" },
-                    self.message.as_ref().map_or(String::new(), |s| format!(" | {s}"))
+                    if e.is_dirty() { " | modified" } else { "" }
                 ));
                 let lang = self.tabs[a].view.syntax.language().map_or("Plain Text", |i| crate::core::highlight::LANGS[i].name);
                 ui.label(lang);
@@ -2251,7 +2430,7 @@ impl App {
                 let problems = self.tabs[a].lint.as_ref().map_or(0, |l| l.diags.len());
                 if problems > 0 {
                     let txt = format!("{problems} problem{}", if problems == 1 { "" } else { "s" });
-                    if ui.add(egui::Button::new(txt).frame(false)).on_hover_text("Markdown problems: click to show or hide the list (F8: next problem)").clicked() {
+                    if ui.add(egui::Button::new(txt)).on_hover_text("Markdown problems: click to show or hide the list (F8: next problem)").clicked() {
                         self.problems_open = !self.problems_open;
                     }
                 }
@@ -2259,11 +2438,51 @@ impl App {
                 if self.tabs[a].view.column_mode {
                     ui.label("COL");
                 }
-                if ui.add(egui::Button::new(if ovr { "OVR" } else { "INS" }).frame(false)).on_hover_text("Insert / Overwrite (Insert key)").clicked() {
+                if ui.add(egui::Button::new(if ovr { "OVR" } else { "INS" })).on_hover_text("Insert / Overwrite (Insert key)").clicked() {
                     self.tabs[a].view.editor.overwrite = !ovr;
                 }
+                self.status_message(ui);
             }
         }
+    }
+
+    /// The last message at the end of the status bar. A short note is shown as text; a long one or
+    /// a failure shows as an indicator that opens the details.
+    fn status_message(&mut self, ui: &mut egui::Ui) {
+        const SHORT: usize = 40;
+        let Some(msg) = &self.message else { return };
+        ui.separator();
+        if !self.message_error && msg.chars().count() <= SHORT && !msg.contains('\n') {
+            ui.label(msg);
+            return;
+        }
+        let (mark, color) = if self.message_error { ("● Error", ui.visuals().error_fg_color) } else { ("● Info", ui.visuals().hyperlink_color) };
+        if ui.add(egui::Button::new(egui::RichText::new(mark).color(color))).on_hover_text("Click for details").clicked() {
+            self.message_open = !self.message_open;
+        }
+    }
+
+    fn message_window(&mut self, ctx: &egui::Context) {
+        if !self.message_open {
+            return;
+        }
+        let Some(msg) = self.message.clone() else {
+            self.message_open = false;
+            return;
+        };
+        let title = if self.message_error { "Error" } else { "Information" };
+        let (mut open, mut dismiss) = (true, false);
+        let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        egui::Window::new(title).id(egui::Id::new("status_details")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.add(egui::Label::new(&msg).wrap().selectable(true));
+            ui.add_space(8.0);
+            dismiss = ui.button("Dismiss").clicked();
+        });
+        if dismiss {
+            self.message = None;
+        }
+        self.message_open = open && !dismiss && !esc;
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -2832,18 +3051,34 @@ impl Drop for ResetOnDrop {
 }
 
 impl eframe::App for App {
+    /// The last stop on every way out. macOS can end the process without a window close
+    /// (see `macos_quit`): keep the unsaved work then. After a close all is saved already.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.closed && !self.force_exit {
+            match self.persist(true, true) {
+                Ok(()) => crate::applog::info("session end (quit)"),
+                Err(e) => crate::applog::error(&format!("session not written on quit: {e}")),
+            }
+            self.save_settings_if_changed();
+        }
+        self.drop_own_folder();
+    }
+
     /// Every frame runs under `catch_unwind`: a bug in one frame is logged, unsaved work is
     /// backed up at once, and the window keeps running. Three panics within ten seconds
     /// mean the state is unusable, so the window closes (the backups make that safe).
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.update_inner(ctx)));
+        #[cfg(target_os = "macos")]
+        crate::ui::macos_quit::set_must_ask(self.must_ask_before_quit());
         if result.is_err() {
             let now = Instant::now();
             self.panics.retain(|t| now.duration_since(*t) < Duration::from_secs(10));
             self.panics.push(now);
             let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.persist(false, true))).is_ok_and(|r| r.is_ok());
             crate::applog::error(&format!("internal error caught in frame (unsaved work backed up: {saved}); see PANIC entry above"));
-            self.message = Some(format!("Internal error (logged to {}). Unsaved work was backed up.", self.paths.log_file().display()));
+            self.message = Some(format!("Internal error. Unsaved work was backed up.\nDetails are in the log file:\n{}", self.paths.log_file().display()));
+            self.message_error = true;
             if self.panics.len() >= 3 {
                 crate::applog::error("repeated internal errors: closing the window");
                 self.force_exit = true;
@@ -2874,6 +3109,7 @@ impl App {
                 }
                 Ok(()) => {
                     self.save_settings_if_changed();
+                    self.closed = true;
                     crate::applog::info("session end (clean exit)");
                 }
             }
@@ -2912,6 +3148,7 @@ impl App {
         });
         self.tab_strip(ctx);
         self.menu_bar(ctx);
+        self.message_window(ctx);
         self.format_bar(ctx);
         self.sql_bar(ctx);
         self.banner_panel(ctx);
@@ -2991,7 +3228,7 @@ impl App {
 /// clicks. Returns the tab and whether closing was asked for.
 fn tab_button(ui: &mut egui::Ui, i: usize, label: &str, active: bool) -> (egui::Response, bool) {
     use egui::{pos2, vec2, Rect, Sense, Stroke};
-    const LEFT: f32 = 14.0;
+    const LEFT: f32 = EDGE;
     const GAP: f32 = 8.0;
     const CROSS: f32 = 20.0;
     const RIGHT: f32 = 8.0;
@@ -3030,8 +3267,21 @@ fn push_clip(h: &mut Vec<String>, text: String) {
     h.truncate(20);
 }
 
+/// Where the text of the tabs, menu, toolbar, status bar, editor and preview starts.
+pub(crate) const EDGE: f32 = 16.0;
+
 fn bar_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(8.0, 3.0))
+    egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: EDGE, right: 8.0, top: 3.0, bottom: 3.0 })
+}
+
+/// The status bar is slimmer than the other bars: smaller text and low buttons.
+fn compact_status_style(ui: &mut egui::Ui) {
+    let style = ui.style_mut();
+    for text in [egui::TextStyle::Body, egui::TextStyle::Button] {
+        style.text_styles.insert(text, egui::FontId::proportional(12.0));
+    }
+    style.spacing.button_padding = egui::vec2(7.0, 1.0);
+    style.spacing.interact_size.y = 18.0;
 }
 
 /// Tab row: tabs sit directly on the bar, like Windows 11 Notepad.
@@ -3042,27 +3292,174 @@ fn tab_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::none().fill(v.panel_fill.lerp_to_gamma(egui::Color32::BLACK, shade)).inner_margin(egui::Margin { left: 0.0, right: 6.0, top: 0.0, bottom: 0.0 })
 }
 
+/// Side padding of a menu title.
+const MENU_PAD: f32 = 10.0;
+
 fn menu_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: 8.0, right: 6.0, top: 2.0, bottom: 2.0 })
+    egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: EDGE - MENU_PAD, right: 6.0, top: 2.0, bottom: 2.0 })
 }
 
-/// Menu entry with a dimmed, right-aligned shortcut (Windows 11 style).
-fn mi<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
-    egui::Button::new(label).shortcut_text(shortcut)
+/// A menu with its entries. A submenu without room to the right opens over its parent, so it is
+/// kept on top: a click on the parent's entry would otherwise raise the parent above it.
+fn submenu<R>(ui: &mut egui::Ui, title: impl Into<egui::WidgetText>, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<Option<R>> {
+    ui.menu_button(title, |ui| {
+        ui.ctx().move_to_top(ui.layer_id());
+        content(ui)
+    })
+}
+
+/// Menu entry with its shortcut, dimmed, at the right edge.
+fn mi<'a>(label: &'a str, shortcut: &'a str) -> impl egui::Widget + 'a {
+    move |ui: &mut egui::Ui| {
+        let parts = ShortcutParts::new(ui, shortcut);
+        // Room for the shortcut; it is painted afterwards.
+        let mut room = egui::text::LayoutJob::default();
+        room.append(" ", parts.width(), egui::TextFormat { font_id: egui::TextStyle::Button.resolve(ui.style()), color: egui::Color32::TRANSPARENT, ..Default::default() });
+        let response = ui.add(egui::Button::new(label).shortcut_text(room));
+        parts.paint(ui, response.rect);
+        response
+    }
+}
+
+/// Width of one modifier sign and of the key column of macOS menus.
+const SIGN_CELL: f32 = 13.0;
+const KEY_CELL: f32 = 14.0;
+
+/// A shortcut as menus show it. macOS: modifier signs in cells of their own, then the key, so
+/// the keys of all entries stand in one column. Elsewhere: one text such as `Ctrl+Shift+S`.
+struct ShortcutParts {
+    signs: Vec<std::sync::Arc<egui::Galley>>,
+    key: Option<std::sync::Arc<egui::Galley>>,
+}
+
+impl ShortcutParts {
+    fn new(ui: &egui::Ui, shortcut: &str) -> Self {
+        let text = crate::ui::keys(shortcut);
+        let (signs, key) = crate::ui::split_chord(&text);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let galley = |s: String| ui.fonts(|f| f.layout_no_wrap(s, font.clone(), egui::Color32::PLACEHOLDER));
+        ShortcutParts { signs: signs.chars().map(|c| galley(c.to_string())).collect(), key: (!key.is_empty()).then(|| galley(crate::ui::menu_key(key).to_owned())) }
+    }
+
+    fn key_width(&self) -> f32 {
+        let w = self.key.as_ref().map_or(0.0, |k| k.size().x);
+        if crate::ui::MAC && self.key.is_some() {
+            w.max(KEY_CELL)
+        } else {
+            w
+        }
+    }
+
+    fn width(&self) -> f32 {
+        self.signs.len() as f32 * SIGN_CELL + self.key_width()
+    }
+
+    /// Paint at the right edge of a menu entry.
+    fn paint(&self, ui: &egui::Ui, entry: egui::Rect) {
+        let color = ui.visuals().weak_text_color();
+        let right = entry.right() - ui.spacing().button_padding.x;
+        let at = |g: &std::sync::Arc<egui::Galley>, center: f32| {
+            let pos = egui::pos2(center - g.size().x / 2.0, entry.center().y - g.size().y / 2.0);
+            ui.painter().galley(pos, g.clone(), color);
+        };
+        let mut x = right - self.key_width();
+        if let Some(k) = &self.key {
+            at(k, x + self.key_width() / 2.0);
+        }
+        for sign in self.signs.iter().rev() {
+            x -= SIGN_CELL;
+            at(sign, x + SIGN_CELL / 2.0);
+        }
+    }
+}
+
+/// Check box menu entry with a shortcut in the same column as the other entries.
+fn check_item(ui: &mut egui::Ui, on: &mut bool, label: &str, shortcut: &str) -> egui::Response {
+    let parts = ShortcutParts::new(ui, shortcut);
+    // Trailing space keeps the menu wide enough for label and shortcut.
+    let gap = (parts.width() / ui.fonts(|f| f.glyph_width(&egui::TextStyle::Button.resolve(ui.style()), ' '))).ceil() as usize;
+    let response = ui.checkbox(on, format!("{label}{}", " ".repeat(gap + 2)));
+    let row = egui::Rect::from_x_y_ranges(response.rect.left()..=ui.max_rect().right(), response.rect.y_range());
+    parts.paint(ui, row);
+    response
+}
+
+/// Modifier of the Alt+letter and Alt+digit commands. On macOS Option types characters, so Control.
+pub(crate) fn alt_command() -> Modifiers {
+    if crate::ui::MAC {
+        Modifiers::CTRL
+    } else {
+        Modifiers::ALT
+    }
 }
 
 const ICON_FAMILY: &str = "icons";
 
-/// Flat icon button from Segoe Fluent Icons (text fallback when the font is missing).
-fn icon_button(ui: &mut egui::Ui, glyph: char, fallback: &str, tip: &str, enabled: bool, selected: bool) -> bool {
+/// Flat icon button from Segoe Fluent Icons. Without that font (macOS, Linux) the same glyph code
+/// is drawn with lines, so the bar always shows icons.
+fn icon_button(ui: &mut egui::Ui, glyph: char, tip: &str, enabled: bool, selected: bool) -> bool {
     let has_icons = ui.fonts(|f| f.families().contains(&egui::FontFamily::Name(ICON_FAMILY.into())));
     let text = if has_icons {
         egui::RichText::new(glyph.to_string()).family(egui::FontFamily::Name(ICON_FAMILY.into())).size(16.0)
     } else {
-        egui::RichText::new(fallback)
+        egui::RichText::new("")
     };
-    let b = egui::Button::new(text).frame(false).selected(selected).min_size(egui::vec2(34.0, 28.0));
-    ui.add_enabled(enabled, b).on_hover_text(tip).clicked()
+    let b = egui::Button::new(text).selected(selected).min_size(egui::vec2(34.0, 28.0));
+    let response = ui.add_enabled(enabled, b).on_hover_text(crate::ui::keys(tip)).on_disabled_hover_text(crate::ui::keys(tip));
+    if !has_icons {
+        let color = if enabled { ui.style().interact(&response).fg_stroke.color } else { ui.visuals().weak_text_color() };
+        paint_icon(ui.painter(), response.rect.center(), glyph, color);
+    }
+    response.clicked()
+}
+
+/// Line drawing of the action bar glyphs (Segoe Fluent codes), 16 px box around `c`.
+fn paint_icon(painter: &egui::Painter, c: egui::Pos2, glyph: char, color: egui::Color32) {
+    use std::f32::consts::PI;
+    let s = egui::Stroke::new(1.5_f32, color);
+    let at = |dx: f32, dy: f32| c + egui::vec2(dx, dy);
+    // Arc of the undo/redo arrow: centre (0, 1.5), radius 4.5, from angle `from` to `to`.
+    let arc = |from: f32, to: f32| -> Vec<egui::Pos2> {
+        (0..=12).map(|i| {
+            let t = from + (to - from) * i as f32 / 12.0;
+            at(4.5 * t.cos(), 1.5 - 4.5 * t.sin())
+        }).collect()
+    };
+    match glyph {
+        '\u{E721}' => {
+            // Find: magnifier.
+            painter.circle_stroke(at(-1.5, -1.5), 4.5, s);
+            painter.line_segment([at(1.8, 1.8), at(5.5, 5.5)], s);
+        }
+        '\u{E81C}' => {
+            // Follow: arrow down into a base line.
+            painter.line_segment([at(0.0, -6.0), at(0.0, 4.0)], s);
+            painter.line_segment([at(-3.5, 0.5), at(0.0, 4.0)], s);
+            painter.line_segment([at(3.5, 0.5), at(0.0, 4.0)], s);
+            painter.line_segment([at(-5.0, 6.5), at(5.0, 6.5)], s);
+        }
+        '\u{E8A1}' => {
+            // Column mode: a box with a vertical column split.
+            painter.rect_stroke(egui::Rect::from_min_max(at(-5.5, -5.0), at(5.5, 5.0)), 1.0, s);
+            painter.line_segment([at(-1.8, -5.0), at(-1.8, 5.0)], s);
+            painter.line_segment([at(1.8, -5.0), at(1.8, 5.0)], s);
+        }
+        '\u{E7A7}' | '\u{E7A6}' => {
+            // Undo (arc ends on the left) and redo (arc ends on the right), each with an arrow head.
+            let undo = glyph == '\u{E7A7}';
+            let (pts, end) = if undo { (arc(0.0, PI), at(-4.5, 1.5)) } else { (arc(PI, 0.0), at(4.5, 1.5)) };
+            painter.add(egui::Shape::line(pts, s));
+            painter.line_segment([end, end + egui::vec2(-3.0, -3.0)], s);
+            painter.line_segment([end, end + egui::vec2(3.0, -3.0)], s);
+        }
+        '\u{E74E}' => {
+            // Save: floppy disk.
+            painter.rect_stroke(egui::Rect::from_min_max(at(-5.5, -5.5), at(5.5, 5.5)), 1.0, s);
+            painter.rect_stroke(egui::Rect::from_min_max(at(-3.0, -5.5), at(3.0, -2.0)), 0.0, s);
+            painter.rect_stroke(egui::Rect::from_min_max(at(-3.5, 1.0), at(3.5, 5.5)), 0.0, s);
+        }
+        _ => {}
+    }
 }
 
 /// Only the embedded font: tests (and the fallback) need nothing from the system.
@@ -3083,6 +3480,27 @@ pub(crate) fn test_ctx() -> egui::Context {
     ctx
 }
 
+/// Interface font: Segoe UI on Windows, the system font (San Francisco, with the key signs of the
+/// system menus) on macOS; the first that is there. Without one the interface would fall back to
+/// the wide Hack, and menu entries would wrap onto two lines.
+#[cfg(target_os = "macos")]
+const UI_FONTS: &[&str] = &["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"];
+#[cfg(not(target_os = "macos"))]
+const UI_FONTS: &[&str] = &[r"C:\Windows\Fonts\segoeui.ttf"];
+
+/// System fonts for symbols the interface and documents need and the interface font lacks. On macOS:
+/// submenu arrows (only STIX has them), the menu and check box signs, and the close cross.
+#[cfg(target_os = "macos")]
+const FALLBACK_FONTS: &[(&str, &str)] = &[
+    ("symbols", "/System/Library/Fonts/Apple Symbols.ttf"),
+    ("menlo", "/System/Library/Fonts/Menlo.ttc"),
+    ("math", "/System/Library/Fonts/Supplemental/STIXTwoMath.otf"),
+];
+#[cfg(target_os = "windows")]
+const FALLBACK_FONTS: &[(&str, &str)] = &[("emoji", r"C:\Windows\Fonts\seguiemj.ttf"), ("symbols", r"C:\Windows\Fonts\seguisym.ttf")];
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const FALLBACK_FONTS: &[(&str, &str)] = &[("symbols", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), ("symbols2", "/usr/share/fonts/TTF/DejaVuSans.ttf"), ("symbols3", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf")];
+
 /// Fonts: Segoe UI for interface text (what Windows apps use) when present, the small embedded
 /// Hack for code and as the fallback, and the system emoji/symbol fonts for missing glyphs.
 /// (egui's bundled emoji and Ubuntu fonts are not built in: they cost 1.1 MB.)
@@ -3097,13 +3515,13 @@ pub(crate) fn install_system_font(ctx: &egui::Context) {
             break;
         }
     }
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+    if let Some(bytes) = UI_FONTS.iter().find_map(|p| std::fs::read(p).ok()) {
         fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(bytes));
         prop.push("segoe".into());
     }
     let mut fallback: Vec<String> = Vec::new();
-    for (key, file) in [("emoji", "seguiemj.ttf"), ("symbols", "seguisym.ttf")] {
-        if let Ok(b) = std::fs::read(format!(r"C:\Windows\Fonts\{file}")) {
+    for &(key, path) in FALLBACK_FONTS {
+        if let Ok(b) = std::fs::read(path) {
             fonts.font_data.insert(key.into(), egui::FontData::from_owned(b));
             fallback.push(key.into());
         }
@@ -3122,6 +3540,7 @@ pub(crate) fn install_system_font(ctx: &egui::Context) {
 fn apply_style(ctx: &egui::Context) {
     use egui::{FontFamily, FontId, Margin, Rounding, TextStyle};
     install_system_font(ctx);
+    crate::ui::set_key_symbols(FALLBACK_FONTS.iter().any(|&(key, path)| key.starts_with("symbols") && Path::new(path).exists()));
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
@@ -3144,8 +3563,6 @@ fn apply_style(ctx: &egui::Context) {
         for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
             w.rounding = Rounding::same(4.0);
         }
-        // Menu-bar buttons look flat until hovered.
-        v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
     });
 }
 
@@ -3166,6 +3583,8 @@ pub fn run(opts: Options) -> eframe::Result<()> {
         Box::new(move |cc| {
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             apply_style(&cc.egui_ctx);
+            #[cfg(target_os = "macos")]
+            crate::ui::macos_quit::install();
             Ok(Box::new(App::new(&cc.egui_ctx, opts)))
         }),
     )
