@@ -511,6 +511,9 @@ impl App {
             t.view.follow_caret = true;
             t.synced_line = line;
         }
+        if let Some(line) = out.toggle_task {
+            t.view.editor.md_toggle_task_at(line);
+        }
         if let Some(url) = out.link {
             self.open_preview_link(ui.ctx(), a, &url);
         }

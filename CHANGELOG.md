@@ -7,6 +7,8 @@ sections since the previous release.
 ## [0.9.67] - 2026-12-15
 
 ### Added
+- Markdown preview: fenced code blocks are coloured by their language (unknown languages stay plain); a click on a task box toggles it in the source.
+
 - Markdown: typing `*`, `_`, a backtick, `[`, `(` or `~` with a selection wraps it; pasting a web or mail address over a selection makes a link. Setting `markdown_wrap_selection` (on by default).
 
 - Go to Heading in the command palette (Markdown documents): fuzzy-pick a heading, the caret jumps to it; headings in fenced code are ignored. The status bar of Markdown documents shows words, reading time (200 words per minute) and the words of a selection.

@@ -15,7 +15,7 @@ use egui::text::LayoutJob;
 use egui::text_selection::LabelSelectionState;
 use ropey::Rope;
 
-use crate::core::highlight::{self, Highlighter};
+use crate::core::highlight;
 use crate::core::mdrender::{self, Align, Block, Inline, Kind};
 
 /// Larger documents are not previewed (parsing would stall typing).
@@ -44,6 +44,8 @@ pub struct Output {
     pub link: Option<String>,
     /// A block was double-clicked: its source line.
     pub caret_line: Option<usize>,
+    /// A task box was clicked: the source line of the item.
+    pub toggle_task: Option<usize>,
     /// Source line of the block at the top.
     pub top_line: usize,
     pub hovered: bool,
@@ -213,7 +215,17 @@ impl Preview {
                 let at = ui.cursor().min;
                 let row = size * 1.35;
                 match task {
-                    Some(done) => checkbox(ui.painter(), Rect::from_center_size(pos2(at.x - size * 0.75, at.y + row * 0.5), vec2(size * 0.75, size * 0.75)), *done, color),
+                    Some(done) => {
+                        let rect = Rect::from_center_size(pos2(at.x - size * 0.75, at.y + row * 0.5), vec2(size * 0.75, size * 0.75));
+                        checkbox(ui.painter(), rect, *done, color);
+                        let hit = ui.interact(rect.expand(4.0), ui.id().with(("md_task", block.line)), Sense::click());
+                        if hit.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if hit.clicked() {
+                            out.toggle_task = Some(block.line);
+                        }
+                    }
                     None => {
                         ui.painter().text(pos2(at.x - 7.0, at.y), egui::Align2::RIGHT_TOP, marker, FontId::proportional(size), color);
                     }
@@ -231,14 +243,7 @@ impl Preview {
 
     #[allow(clippy::too_many_arguments)]
     fn code_block(&mut self, ui: &mut egui::Ui, i: usize, lang: &str, text: &str, size: f32, style: &Style, width: f32) {
-        let spans = self.code.entry(i).or_insert_with(|| {
-            let found = highlight::LANGS.iter().position(|l| l.name.eq_ignore_ascii_case(lang) || l.exts.iter().any(|e| e.eq_ignore_ascii_case(lang)));
-            let Some(found) = found.filter(|_| !lang.is_empty()) else { return Vec::new() };
-            let mut h = Highlighter::new();
-            h.set_language(Some(found));
-            let rope = Rope::from_str(text);
-            h.lines(&rope, 1, 0, 0, rope.len_lines().saturating_sub(1))
-        });
+        let spans = self.code.entry(i).or_insert_with(|| highlight::fence_spans(lang, text));
         let font = FontId::monospace(size * 0.95);
         let plain = ui.visuals().text_color();
         let mut job = LayoutJob::default();
