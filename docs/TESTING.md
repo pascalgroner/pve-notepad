@@ -78,6 +78,7 @@ window manager, real hardware).
 | MD-6 | `core::editor::md` links and images, `core::mdtext` image paths; app `md6_*` (picker replaced) | F: Ctrl+K with a real clipboard URL; Ctrl+Shift+I on each system (dialog, filter, cancel) |
 | MD-7 | app `md7_*` | F: problems list buttons |
 | MD-8 | `core::mdrender` blocks, lines and link targets; app `md8_*` (split, preview only, narrow window, images, links, scroll sync) | F: look of headings, tables, code and images; Ctrl+Shift+M and Ctrl+Shift+U on each system; click a web link |
+| MD-9 | `core::mdtext` headings, fences, word count, reading time; app `md9_*` | F: pick a heading with the keyboard; counts while typing |
 | MD001 | `core::mdlint` | |
 | MD002 | `core::mdlint` | |
 | MD003 | `core::mdlint` | |

@@ -115,8 +115,10 @@ the caret; every button has a tooltip) and the command palette ("Markdown: ...")
 | MD-6 | Link (clipboard URL is used), image (file picker), reference link, footnote | Ctrl+K, Ctrl+Shift+I, Ctrl+Shift+L, Ctrl+Alt+F |
 | MD-7 | Next / previous problem, quick fix, show or hide problems list | F8, Shift+F8, Ctrl+., menu |
 | MD-8 | Preview beside the source or alone, drawn by the program itself: headings, emphasis, lists, tasks, quotes, code, tables, rules, links, local images (read in the background) | Ctrl+Shift+M, Ctrl+Shift+U, formatting bar, menu |
+| MD-9 | Go to Heading (fuzzy pick of a heading of the document); words and reading time in the status bar | command palette ("Go to Heading…"), F1 overview |
 
 - **MD-8 Preview.** Markdown documents only; the choice (`markdown_view` = `source`, `split`, `preview`) is remembered. Under 640 px window width the preview replaces the source. The preview follows the text after a short pause, scrolls together with the source, and a double-click on a block moves the caret to its line. Links open with a click: web and mail addresses in the system, files in a tab, `#name` at the heading. Nothing is loaded from the network, including network shares; web images show their address, HTML is shown as text. Images: PNG, JPEG, GIF up to 20 MB and 8192 px. Documents over 2 MB have no preview. Markdown commands are off while only the preview is shown.
+- **MD-9 Headings and counts.** Markdown documents only. "Go to Heading…" in the command palette lists the ATX headings (`#` to `######`) of the active document, indented by level; typing filters them like the palette does, Enter moves the caret to the heading line. Lines inside fenced code (``` or ~~~) are not headings. The status bar shows the word count (a word is a run of non-white characters with a letter or digit) and the reading time at 200 words per minute, rounded up, and the word count of a selection.
 
 Insert Image opens the system's file dialog (PNG, JPEG, GIF, SVG, WebP, BMP), starting in the document's folder;
 cancelling changes nothing. The alt text is the selection, else the file name, and stays selected. The path is written

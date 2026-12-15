@@ -2408,6 +2408,7 @@ impl App {
                 } else {
                     String::new()
                 };
+                let sel = if self.active_is_markdown() { format!("{}{}", self.markdown_counts(ui, a), sel) } else { sel };
                 ui.label(format!(
                     "{sel}Ln {}, Col {} | {} lines | {}{}{} | {}{}{}",
                     e.line_of(head) + 1,

@@ -4,6 +4,11 @@ Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest fir
 that was pushed or merged, not one per commit; earlier sections stay. The text of a GitHub release collects all
 sections since the previous release.
 
+## [0.9.67] - 2026-12-15
+
+### Added
+- Go to Heading in the command palette (Markdown documents): fuzzy-pick a heading, the caret jumps to it; headings in fenced code are ignored. The status bar of Markdown documents shows words, reading time (200 words per minute) and the words of a selection.
+
 ## [0.9.65] - 2026-12-14
 
 ### Changed
