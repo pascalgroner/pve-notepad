@@ -67,7 +67,7 @@ them.
 | --- | --- | --- |
 | 1. Hardening (done in 0.9.60) | P1 fixes of the review: Quick Open without freezes on offline shares, `:number` in text search, file rights on Linux and macOS, safe temporary files, release workflow rights and pinning. | FIX-2 to FIX-6 |
 | 2. Hardening II (done in 0.9.61) | P2 fixes: instance port limits and token, `curl` path, Quick Open partial paths and `~`, recent list after loading, follow mode in chunks. | FIX-7 to FIX-12 |
-| 3. Tabs | Reopen closed tab, drag to reorder, pinned tabs, overflow list. | R-3 |
+| 3. Tabs (done in 0.9.66) | Reopen closed tab, drag to reorder, pinned tabs, overflow list. | R-3 |
 | 4. Find in files | Find in all open tabs; replace in files, building on the Quick Open text search (regular expressions, whole words, preview before replacing). | R-7, R-16 |
 | 5. Markdown live view | Headings scaled, markers dimmed, in the editor itself (after the preview check V-3). | R-10 |
 | 6. Markdown links and tables | Follow link with Ctrl+click, inline and reference links, table size picker, hover text on squiggles. | R-4, R-5, R-6 |

@@ -4,6 +4,11 @@ Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest fir
 that was pushed or merged, not one per commit; earlier sections stay. The text of a GitHub release collects all
 sections since the previous release.
 
+## [0.9.68] - 2026-12-15
+
+### Fixed
+- The release build of the macOS disk image failed on the build server (a tool for the background picture was missing); 0.9.67 was never published, 0.9.68 carries its changes.
+
 ## [0.9.67] - 2026-12-15
 
 ### Installers
