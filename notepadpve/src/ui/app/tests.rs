@@ -1159,6 +1159,28 @@ fn md8_source_and_preview_scroll_together() {
 }
 
 #[test]
+fn md8_clicking_a_task_box_toggles_it_in_the_source() {
+    fn left(s: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2()).left_center()),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| left(s, text)),
+            _ => None,
+        }
+    }
+    let mut h = Harness::with_files(&[("t.md", b"intro\n\n- [ ] open task\n- [x] done task\n")]);
+    h.screen();
+    h.key(Key::U, cmd_shift());
+    h.frame(Vec::new());
+    let find = |h: &mut Harness, text: &str| h.frame(Vec::new()).shapes.iter().find_map(|c| left(&c.shape, text)).expect("painted");
+    let at = find(&mut h, "open task");
+    click(&mut h, egui::pos2(at.x - 10.0, at.y));
+    assert_eq!(h.text().replace("\r\n", "\n"), "intro\n\n- [x] open task\n- [x] done task\n");
+    let at = find(&mut h, "done task");
+    click(&mut h, egui::pos2(at.x - 10.0, at.y));
+    assert_eq!(h.text().replace("\r\n", "\n"), "intro\n\n- [x] open task\n- [ ] done task\n");
+}
+
+#[test]
 fn nfr1_an_idle_window_is_not_redrawn_all_the_time() {
     for view in ["source", "split"] {
         let mut h = Harness::with_files(&[("a.md", b"# hello\n\n```rust\nfn a() {}\n```\n")]);

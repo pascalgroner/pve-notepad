@@ -291,6 +291,19 @@ impl Editor {
         true
     }
 
+    /// Flip the task box on one source line (a click on the box in the preview); the selection stays.
+    pub fn md_toggle_task_at(&mut self, line: usize) -> bool {
+        if line >= self.line_count() {
+            return false;
+        }
+        let Some(done) = mdtext::list_item(&self.line_str(line)).and_then(|i| i.task.map(|d| (d, i.marker_end))) else { return false };
+        let p = self.line_start(line) + done.1 + 1;
+        let keep = self.sel;
+        self.replace_many(&[(p, p + 1, if done.0 { " " } else { "x" }.to_owned())]);
+        self.set_selection_keep_history(keep);
+        true
+    }
+
     /// True when the caret line is a task item (Ctrl+Enter toggles it instead of completing a word).
     pub fn md_on_task_line(&self) -> bool {
         mdtext::list_item(&self.line_str(self.line_of(self.sel.head))).is_some_and(|i| i.task.is_some())

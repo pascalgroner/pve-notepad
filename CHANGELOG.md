@@ -4,6 +4,11 @@ Versions are `0.9.<build>` until 1.0 (see README, "Version numbers"). Newest fir
 that was pushed or merged, not one per commit; earlier sections stay. The text of a GitHub release collects all
 sections since the previous release.
 
+## [0.9.67] - 2026-12-15
+
+### Added
+- Markdown preview: fenced code blocks are coloured by their language (unknown languages stay plain); a click on a task box toggles it in the source.
+
 ## [0.9.65] - 2026-12-14
 
 ### Changed
