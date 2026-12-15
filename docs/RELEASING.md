@@ -36,6 +36,7 @@ releases/tag/v0.9.41
   pve-notepad-0.9.41-windows-x64.zip
   pve-notepad-0.9.41-windows-x86.zip
   pve-notepad-0.9.41-windows-arm64.zip
+  pve-notepad-0.9.41-macos-universal.dmg
   pve-notepad-0.9.41-macos-universal.zip
   pve-notepad-0.9.41-linux-x64.tar.gz
   pve-notepad-0.9.41-linux-x86.tar.gz

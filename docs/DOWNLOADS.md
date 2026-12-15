@@ -9,7 +9,7 @@ archive per platform and a `SHA256SUMS` file. The newest one is at
 | Windows 10/11, 64-bit Intel/AMD | `pve-notepad-<version>-windows-x64-setup.exe` or `...-windows-x64.zip` | installer or portable; the right choice for most PCs |
 | Windows 32-bit | `...-windows-x86-setup.exe` or `...-windows-x86.zip` | not tested by the maintainer |
 | Windows on ARM | `...-windows-arm64-setup.exe` or `...-windows-arm64.zip` | not tested by the maintainer |
-| macOS (Intel and Apple silicon) | `...-macos-universal.zip` | contains `PVE Notepad.app`; built by CI, little tested |
+| macOS (Intel and Apple silicon) | `...-macos-universal.dmg` or `...-macos-universal.zip` | contains `PVE Notepad.app`; built by CI, little tested |
 | Linux 64-bit Intel/AMD | `...-linux-x64.tar.gz` | built by CI, little tested |
 | Linux 32-bit | `...-linux-x86.tar.gz` | not tested by the maintainer |
 | Linux ARM64 | `...-linux-arm64.tar.gz` | not tested by the maintainer |
@@ -18,6 +18,8 @@ archive per platform and a `SHA256SUMS` file. The newest one is at
 
 **Windows installer** (`...-setup.exe`): for all users or only you, choose the folder, optionally add to PATH and pick the file
 types it opens (`.md`, `.log`, `.txt` are ticked). When it starts it looks for a newer version (4 seconds at most).
+
+**macOS disk image** (`...-macos-universal.dmg`): open it and drag PVE Notepad onto Applications. Built by `python3 tools/make_dmg.py <binary> <outdir>` on a Mac.
 
 **Portable** (all systems): unpack the archive anywhere and run the program; keep the folder writable to use portable mode
 (settings, log and backups next to the program), or put it below `Program Files`/`/usr/local/bin` and the settings go to your user data folder.

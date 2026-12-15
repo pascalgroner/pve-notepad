@@ -6,6 +6,10 @@ sections since the previous release.
 
 ## [0.9.67] - 2026-12-15
 
+### Installers
+- macOS: the release now ships `pve-notepad-<version>-macos-universal.dmg` with a branded install page (app, arrow, Applications folder, first-start note); built by `tools/make_dmg.py`. The app's Info.plist declares text, Markdown and log document types, so "Open With" lists PVE Notepad.
+- Windows installer: closes a running copy during an update, optional desktop shortcut, publisher, support and update links, Windows 10 minimum, "Start" after setup runs as the normal user.
+
 ### Added
 - Markdown preview: fenced code blocks are coloured by their language (unknown languages stay plain); a click on a task box toggles it in the source.
 - Markdown: typing `*`, `_`, a backtick, `[`, `(` or `~` with a selection wraps it; pasting a web or mail address over a selection makes a link. Setting `markdown_wrap_selection` (on by default).

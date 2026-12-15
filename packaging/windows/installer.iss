@@ -22,6 +22,16 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=PV Electronic
 AppPublisherURL=https://github.com/pascalgroner/pve-notepad
+AppSupportURL=https://github.com/pascalgroner/pve-notepad/issues
+AppUpdatesURL=https://github.com/pascalgroner/pve-notepad/releases
+AppCopyright=Copyright (c) PV Electronic
+VersionInfoVersion={#AppVersion}
+UninstallDisplayName={#AppName}
+; An update replaces the running program: close it (and offer to start it again) instead of failing on a locked file.
+CloseApplications=yes
+RestartApplications=no
+; Windows 10 or newer.
+MinVersion=10.0
 ; No space in the folder name: easier on the command line and in PATH.
 DefaultDirName={autopf}\pve-notepad
 DisableDirPage=no
@@ -49,6 +59,7 @@ ArchitecturesInstallIn64BitMode=arm64
 
 [Tasks]
 Name: "addtopath"; Description: "Add to PATH (start ""notepadpve"" from a terminal)"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "openwith"; Description: "List {#AppName} under ""Open with"" for known text and source files"
 
 [Files]
@@ -59,10 +70,11 @@ Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#ExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#ExeName}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
-Filename: "ms-settings:defaultapps"; Description: "Open Windows default app settings"; Flags: shellexec nowait postinstall skipifsilent unchecked
+Filename: "{app}\{#ExeName}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "ms-settings:defaultapps"; Description: "Open Windows default app settings"; Flags: shellexec nowait postinstall skipifsilent unchecked runasoriginaluser
 
 [Code]
 const

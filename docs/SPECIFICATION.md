@@ -169,6 +169,7 @@ Code blocks, indented code and code spans are never scanned.
   - Option "Add to PATH" (off).
   - Option "Open with" entries for every file type the editor knows (on).
   - File types page: ticked types get "Open with PVE Notepad" on right-click and open in it on double-click; `.md`, `.log`, `.txt` are ticked. A default app the user already chose in Windows stays (Windows does not let programs replace it).
+  - Option "Create a desktop shortcut" (off). An update closes a running PVE Notepad first (Restart Manager) and needs Windows 10 or newer.
   - An update keeps the choices; uninstalling removes the entries and the PATH entry and restores the previous file type defaults.
 
 ## 9. Update check (UPD)
