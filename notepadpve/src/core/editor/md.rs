@@ -567,6 +567,43 @@ impl Editor {
         true
     }
 
+    // ---- typing and pasting over a selection ----
+
+    /// Typing `* _ ` [ ( ~` with a selection wraps it in the pair and keeps it selected.
+    /// Returns false (nothing done) without a selection or for other text.
+    pub fn md_type_wrap(&mut self, typed: &str) -> bool {
+        let close = match typed {
+            "*" => "*",
+            "_" => "_",
+            "`" => "`",
+            "[" => "]",
+            "(" => ")",
+            "~" => "~",
+            _ => return false,
+        };
+        let (a, b) = self.sel.range();
+        if a == b {
+            return false;
+        }
+        let inner = self.doc.rope.slice(a..b).to_string();
+        self.replace_many(&[(a, b, format!("{typed}{inner}{close}"))]);
+        self.set_selection_keep_history(Selection { anchor: a + 1, head: b + 1 });
+        true
+    }
+
+    /// Pasting one web or mail address over a selection makes `[selection](url)` (one undo step).
+    /// Returns false (nothing done) for other clipboard text or without a selection.
+    pub fn md_paste_url(&mut self, clip: &str) -> bool {
+        let url = clip.trim();
+        let ok = (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:"))
+            && url.len() > 8
+            && !url.chars().any(char::is_whitespace);
+        if !ok || self.sel.is_empty() {
+            return false;
+        }
+        self.md_link_with(Some(url))
+    }
+
     // ---- links ----
 
     /// `[selection](url)`; the url comes from the clipboard when it looks like one, else the `url`
@@ -931,5 +968,40 @@ mod tests {
         e.select_range(2, 6);
         e.md_ref_link();
         assert_eq!(text(&e), "a [link][1]\n[1]: ");
+    }
+
+    #[test]
+    fn md10_typing_a_marker_wraps_the_selection() {
+        for (t, want) in [("*", "*word*"), ("_", "_word_"), ("`", "`word`"), ("[", "[word]"), ("(", "(word)"), ("~", "~word~")] {
+            let mut e = ed("a word b");
+            e.set_selection_keep_history(Selection { anchor: 2, head: 6 });
+            assert!(e.md_type_wrap(t));
+            assert_eq!(text(&e), format!("a {want} b"));
+            assert_eq!(picked(&e), "word");
+        }
+        let mut e = ed("x");
+        assert!(!e.md_type_wrap("*"), "no selection");
+        e.set_selection_keep_history(Selection { anchor: 0, head: 1 });
+        assert!(!e.md_type_wrap("a"), "other text");
+    }
+
+    #[test]
+    fn md10_pasting_a_url_over_a_selection_makes_a_link() {
+        let mut e = ed("see docs here");
+        e.set_selection_keep_history(Selection { anchor: 4, head: 8 });
+        assert!(e.md_paste_url(" https://example.com/a \n"));
+        assert_eq!(text(&e), "see [docs](https://example.com/a) here");
+        e.undo();
+        assert_eq!(text(&e), "see docs here");
+        e.set_selection_keep_history(Selection { anchor: 4, head: 8 });
+        assert!(e.md_paste_url("mailto:a@b.ch"));
+        for plain in ["example.com", "https://a b", "two https://x.ch", "https://"] {
+            let mut e = ed("see docs");
+            e.set_selection_keep_history(Selection { anchor: 4, head: 8 });
+            assert!(!e.md_paste_url(plain), "{plain}");
+        }
+        let mut e = ed("see");
+        e.move_to(3, false);
+        assert!(!e.md_paste_url("https://example.com"), "no selection stays plain");
     }
 }

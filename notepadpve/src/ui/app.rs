@@ -2786,6 +2786,9 @@ impl App {
                         if show("markdown lint") {
                             ui.checkbox(&mut s.markdown_lint, "Markdown lint (squiggles and problems list)");
                         }
+                        if show("markdown wrap selection") {
+                            ui.checkbox(&mut s.markdown_wrap_selection, "Markdown: typing * _ ` [ ( ~ wraps the selection, pasting a URL over it makes a link");
+                        }
                         if show("indent guides") {
                             ui.checkbox(&mut s.indent_guides, "Indent guides");
                         }

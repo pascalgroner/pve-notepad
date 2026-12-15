@@ -38,6 +38,8 @@ pub struct EditorView {
     pub column_mode: bool,
     /// The document is Markdown: Enter/Tab continue and nest lists, Tab walks table cells (set by the app).
     pub markdown: bool,
+    /// Markdown: typing a marker or pasting a URL over a selection wraps or links it (setting, set by the app).
+    pub md_wrap_selection: bool,
     /// Lint findings drawn as squiggles (set by the app, Markdown documents only).
     pub diagnostics: Vec<ViewDiag>,
     /// Syntax highlighting state; the language is set by the app (auto-detect or the Language menu).
@@ -268,7 +270,7 @@ fn clip_spans(spans: &[crate::core::highlight::Span], c0: usize, c1: usize) -> V
 
 impl EditorView {
     pub fn new(editor: Editor) -> Self {
-        EditorView { editor, preedit: String::new(), follow_caret: false, top_line: 0, scroll_line: None, want_focus: true, content_width: 0.0, zoom_pct: 100, shown_zoom: 100, highlighter: None, line_numbers: false, copied: Vec::new(), completion: None, column_mode: false, markdown: false, diagnostics: Vec::new(), syntax: crate::core::highlight::Highlighter::new(), lang_manual: false, highlight: true, colors: ViewColors::default(), opts: ViewOptions::default(), gutter_down: false, wrap: false, wrap_map: WrapMap::default(), wrap_cols: 0, wrap_sticky: None, fold_ends: Vec::new(), fold_rev: u64::MAX, map_on: false }
+        EditorView { editor, preedit: String::new(), follow_caret: false, top_line: 0, scroll_line: None, want_focus: true, content_width: 0.0, zoom_pct: 100, shown_zoom: 100, highlighter: None, line_numbers: false, copied: Vec::new(), completion: None, column_mode: false, markdown: false, md_wrap_selection: true, diagnostics: Vec::new(), syntax: crate::core::highlight::Highlighter::new(), lang_manual: false, highlight: true, colors: ViewColors::default(), opts: ViewOptions::default(), gutter_down: false, wrap: false, wrap_map: WrapMap::default(), wrap_cols: 0, wrap_sticky: None, fold_ends: Vec::new(), fold_rev: u64::MAX, map_on: false }
     }
 
     fn line_text(&self, line: usize) -> String {
@@ -1079,7 +1081,7 @@ impl EditorView {
                     self.completion = None;
                     if self.editor.column.is_some() {
                         self.editor.column_insert(&t);
-                    } else {
+                    } else if !(self.markdown && self.md_wrap_selection && self.editor.md_type_wrap(&t)) {
                         self.editor.type_text(&t);
                     }
                     self.follow_caret = true;
@@ -1101,7 +1103,7 @@ impl EditorView {
                     let text = eol::convert(&s, self.editor.doc.meta.eol);
                     if self.editor.column.is_some() {
                         self.editor.column_paste(&text);
-                    } else {
+                    } else if !(self.markdown && self.md_wrap_selection && self.editor.md_paste_url(&s)) {
                         self.editor.insert(&text);
                     }
                     self.follow_caret = true;
