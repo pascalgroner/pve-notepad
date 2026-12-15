@@ -167,6 +167,29 @@ pub fn keys_static(i: usize) -> &'static str {
 
 impl App {
     /// True when the active tab is a Markdown document.
+    /// Status bar text for a Markdown document: "N words | M min | " (cached per text revision),
+    /// plus the words of a selection ("Sel words").
+    pub(super) fn markdown_counts(&self, ui: &egui::Ui, a: usize) -> String {
+        let Some(t) = self.tabs.get(a) else { return String::new() };
+        let e = &t.view.editor;
+        let key = egui::Id::new("md_counts");
+        let rev = (t.id, e.revision());
+        let words = match ui.data(|d| d.get_temp::<((u64, u64), usize)>(key)) {
+            Some((r, w)) if r == rev => w,
+            _ => {
+                let w = crate::core::mdtext::word_count(&e.text());
+                ui.data_mut(|d| d.insert_temp(key, (rev, w)));
+                w
+            }
+        };
+        let mut s = format!("{words} words | {} min | ", crate::core::mdtext::reading_minutes(words));
+        let (sa, sb) = e.sel.range();
+        if sa < sb && e.column.is_none() && sb - sa <= 1_000_000 {
+            s.push_str(&format!("{} words selected | ", crate::core::mdtext::word_count(&e.selected_text())));
+        }
+        s
+    }
+
     pub(super) fn active_is_markdown(&self) -> bool {
         self.tabs.get(self.active).is_some_and(|t| t.view.syntax.language().is_some_and(|i| crate::core::highlight::LANGS[i].name == "Markdown"))
     }

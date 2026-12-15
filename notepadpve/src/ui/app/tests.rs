@@ -1812,4 +1812,24 @@ fn r3_the_overflow_button_lists_tabs_that_do_not_fit() {
     assert!(entry.y > button.y + 10.0, "in the list, not the strip");
     click(&mut h, entry);
     assert_eq!(h.app.active, 0);
+
+#[test]
+fn md9_go_to_heading_jumps_and_status_bar_counts_words() {
+    let mut h = Harness::with_files(&[("g.md", b"# One\n\nsome words here\n\n```\n# code\n```\n\n## Two\n\nend\n")]);
+    let s = h.screen();
+    assert!(s.contains("7 words | 1 min"), "{s}");
+    let mut entries = palette::heading_entries(&h.text());
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    assert_eq!(names, vec!["One".to_string(), "   Two".to_string()]);
+    let e = entries.pop().unwrap();
+    (e.run)(&mut h.app, &h.ctx.clone());
+    assert_eq!(h.app.tabs[h.app.active].view.editor.line_of(h.head()), 8);
+}
+
+#[test]
+fn md9_go_to_heading_is_in_the_palette_and_refuses_other_documents() {
+    let mut h = Harness::with_files(&[("a.txt", b"# not markdown\n")]);
+    assert!(palette::commands(&h.app).iter().any(|e| e.name == "Go to Heading…"));
+    h.app.open_heading_palette();
+    assert!(h.app.palette.is_none() && h.message().contains("Markdown"));
 }
