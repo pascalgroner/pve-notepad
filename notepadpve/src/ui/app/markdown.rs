@@ -176,6 +176,7 @@ impl App {
         let markdown = self.active_is_markdown();
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.view.markdown = markdown;
+            t.view.md_wrap_selection = self.settings.markdown_wrap_selection;
         }
         if !markdown || self.palette.is_some() || self.quick.is_some() || self.dialog.is_some() {
             return;

@@ -115,8 +115,11 @@ the caret; every button has a tooltip) and the command palette ("Markdown: ...")
 | MD-6 | Link (clipboard URL is used), image (file picker), reference link, footnote | Ctrl+K, Ctrl+Shift+I, Ctrl+Shift+L, Ctrl+Alt+F |
 | MD-7 | Next / previous problem, quick fix, show or hide problems list | F8, Shift+F8, Ctrl+., menu |
 | MD-8 | Preview beside the source or alone, drawn by the program itself: headings, emphasis, lists, tasks, quotes, code, tables, rules, links, local images (read in the background) | Ctrl+Shift+M, Ctrl+Shift+U, formatting bar, menu |
+| MD-10 | Typing a marker or pasting a URL over a selection (Markdown documents) | `* _ ` [ ( ~`, paste |
 
 - **MD-8 Preview.** Markdown documents only; the choice (`markdown_view` = `source`, `split`, `preview`) is remembered. Under 640 px window width the preview replaces the source. The preview follows the text after a short pause, scrolls together with the source, and a double-click on a block moves the caret to its line. Links open with a click: web and mail addresses in the system, files in a tab, `#name` at the heading. Nothing is loaded from the network, including network shares; web images show their address, HTML is shown as text. Images: PNG, JPEG, GIF up to 20 MB and 8192 px. Documents over 2 MB have no preview. Markdown commands are off while only the preview is shown.
+
+- **MD-10 Wrap and link the selection.** Markdown documents only, setting `markdown_wrap_selection` (default on, Settings). Typing `*`, `_`, `` ` ``, `[`, `(` or `~` with a selection wraps it in the pair (`[x]`, `(x)`, `*x*`, ...) and keeps the text selected, so a second keystroke nests; without a selection typing is unchanged (no auto-pair). Pasting a single http, https or mailto address (no spaces) over a selection makes `[selection](url)`; any other paste, or a paste without a selection, stays plain text. One undo step each.
 
 Insert Image opens the system's file dialog (PNG, JPEG, GIF, SVG, WebP, BMP), starting in the document's folder;
 cancelling changes nothing. The alt text is the selection, else the file name, and stays selected. The path is written
