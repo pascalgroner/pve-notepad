@@ -30,6 +30,7 @@ use crate::core::fileio;
 use crate::core::follow::{Follower, Poll};
 use crate::core::session::{self, SessionFile, Store, TabState};
 use crate::core::settings::Settings;
+use crate::core::tabs;
 use crate::core::theme::Theme;
 use crate::ui::editor_view::{ViewColors, ViewOptions};
 use crate::paths::AppPaths;
@@ -114,6 +115,10 @@ struct Tab {
     follower: Option<Follower>,
     banner: Option<Banner>,
     mru: u64,
+    /// Selection (anchor, head) to set once the file has loaded: a reopened tab.
+    caret: Option<(usize, usize)>,
+    /// Pinned tabs stand at the left and are left open by the commands that close many.
+    pinned: bool,
     // Autosave bookkeeping.
     seen_rev: u64,
     backed_rev: u64,
@@ -164,6 +169,10 @@ pub struct App {
     next_id: u64,
     next_untitled: u32,
     stamp: u64,
+    /// Files of the tabs closed lately (Reopen Closed Tab).
+    closed_tabs: tabs::ClosedList,
+    /// The tabs did not all fit in the last frame: show the list button.
+    tabs_overflow: bool,
     store: Option<Store>,
     /// Held while this window owns the folder of `store`.
     claim: Option<std::fs::File>,
@@ -284,6 +293,8 @@ impl Tab {
             follower: None,
             banner: None,
             mru: 0,
+            caret: None,
+            pinned: false,
             seen_rev: 0,
             backed_rev: 0,
             last_change: Instant::now(),
@@ -301,7 +312,7 @@ impl Tab {
     }
 
     fn is_empty_clean_untitled(&self) -> bool {
-        self.path.is_none() && self.loading.is_none() && !self.dirty() && self.view.editor.is_empty()
+        !self.pinned && self.path.is_none() && self.loading.is_none() && !self.dirty() && self.view.editor.is_empty()
     }
 
     fn name(&self) -> String {
@@ -324,6 +335,7 @@ impl Tab {
             head: e.sel.head,
             base_len: self.path.is_some().then_some(self.loaded_len),
             base_mtime_ms: self.base_mtime.map(to_ms),
+            pinned: self.pinned,
         }
     }
 
@@ -336,6 +348,11 @@ impl Tab {
         self.seen_rev = 0;
         self.backed_rev = 0;
         self.view.want_focus = true;
+        if let Some((anchor, head)) = self.caret.take() {
+            self.view.editor.move_to(anchor, false);
+            self.view.editor.move_to(head, true);
+            self.view.follow_caret = true;
+        }
         if let Some((line, col)) = self.goto.take() {
             self.view.editor.goto_line(line, col);
             self.view.follow_caret = true;
@@ -362,6 +379,8 @@ impl App {
             next_id: seed,
             next_untitled: 1,
             stamp: 0,
+            closed_tabs: Default::default(),
+            tabs_overflow: false,
             store: Some(Store::new(opts.paths.hot_exit_dir())),
             claim: None,
             own_folder: false,
@@ -563,7 +582,7 @@ impl App {
         let id = self.alloc_id();
         let mut t = Tab::new(id, n, Editor::new(Document::new()));
         t.view.want_focus = true;
-        let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+        let at = tabs::place(self.pinned_count(), self.tabs.len(), self.active + 1, false);
         self.tabs.insert(at, t);
         self.activate(at);
     }
@@ -652,7 +671,7 @@ impl App {
                 self.tabs[i] = t;
                 self.activate(i);
             } else {
-                let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+                let at = tabs::place(self.pinned_count(), self.tabs.len(), self.active + 1, false);
                 self.tabs.insert(at, t);
                 self.activate(at);
             }
@@ -667,6 +686,11 @@ impl App {
         let t = self.tabs.remove(i);
         if let Some(s) = &self.store {
             s.remove_backup(t.id);
+        }
+        // Untitled text is not kept, so only files can come back.
+        if let Some(path) = t.path {
+            let (anchor, head) = t.caret.unwrap_or((t.view.editor.sel.anchor, t.view.editor.sel.head));
+            self.closed_tabs.push(tabs::Closed { path, index: i, anchor, head, pinned: t.pinned });
         }
         if self.tabs.is_empty() {
             self.new_untitled();
@@ -694,6 +718,60 @@ impl App {
 
     fn index_of(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// Bring back the file closed last, where its tab was and with its selection.
+    fn reopen_closed(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.closed_tabs.pop() else { return self.say("No closed file to reopen") };
+        if let Some(i) = self.tabs.iter().position(|t| t.path.as_deref().is_some_and(|q| same_file(q, &c.path))) {
+            return self.activate(i);
+        }
+        if !c.path.exists() {
+            return self.fail(format!("{}: file not found", c.path.display()));
+        }
+        // The empty tab left after closing the last one makes way.
+        if self.tabs.get(self.active).is_some_and(Tab::is_empty_clean_untitled) {
+            self.tabs.remove(self.active);
+        }
+        self.note_recent(&c.path);
+        let id = self.alloc_id();
+        let mut t = Tab::new(id, 0, Editor::new(Document::new()));
+        t.loading = Some(spawn_load(ctx, c.path.clone(), None));
+        t.path = Some(c.path);
+        t.pinned = c.pinned;
+        t.caret = Some((c.anchor, c.head));
+        let at = tabs::place(self.pinned_count(), self.tabs.len(), c.index, c.pinned);
+        self.tabs.insert(at, t);
+        self.activate(at);
+    }
+
+    /// Move the active tab one place left or right, within its group.
+    fn shift_tab(&mut self, delta: isize) {
+        let want = self.active.saturating_add_signed(delta);
+        let to = tabs::clamp_move(self.pinned_count(), self.tabs.len(), self.active, want);
+        self.move_tab(self.active, to);
+    }
+
+    fn pinned_count(&self) -> usize {
+        self.tabs.iter().take_while(|t| t.pinned).count()
+    }
+
+    /// Put tab `from` at index `to`; the active tab stays the same one.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        let t = self.tabs.remove(from);
+        self.tabs.insert(to, t);
+        self.active = active.and_then(|id| self.index_of(id)).unwrap_or(0);
+        self.session_dirty = true;
+    }
+
+    /// Pin tab `i` behind the tabs pinned before, or unpin it to the front of the others.
+    fn toggle_pin(&mut self, i: usize) {
+        let n = self.pinned_count();
+        let Some(t) = self.tabs.get_mut(i) else { return };
+        t.pinned = !t.pinned;
+        let to = if t.pinned { n } else { n - 1 };
+        self.move_tab(i, to);
     }
 
     fn switch_mru(&mut self) {
@@ -963,7 +1041,13 @@ impl App {
             }
         }
         t.path = path;
-        self.tabs.push(t);
+        t.pinned = st.pinned;
+        // A pinned tab taken over from another window goes in front of the unpinned ones.
+        let at = tabs::place(self.pinned_count(), self.tabs.len(), self.tabs.len(), st.pinned);
+        if at < self.tabs.len() && at <= self.active {
+            self.active += 1;
+        }
+        self.tabs.insert(at, t);
     }
 
     /// "Clear hot-exit backups": this window's and those left over; never a running window's.
@@ -1024,6 +1108,7 @@ impl App {
                 if p.exists() {
                     let id = self.alloc_id();
                     let mut t = Tab::new(id, 0, Editor::new(Document::new()));
+                    t.pinned = st.pinned;
                     t.loading = Some(spawn_load(ctx, p.clone(), None));
                     t.path = Some(p);
                     self.tabs.push(t);
@@ -1032,7 +1117,9 @@ impl App {
                 }
             } else {
                 let id = self.alloc_id();
-                self.tabs.push(Tab::new(id, st.untitled.unwrap_or(0), Editor::new(Document::new())));
+                let mut t = Tab::new(id, st.untitled.unwrap_or(0), Editor::new(Document::new()));
+                t.pinned = st.pinned;
+                self.tabs.push(t);
             }
         }
         self.active = session.active;
@@ -1242,6 +1329,7 @@ impl App {
         let (mut save_as, mut save, mut new, mut open, mut close, mut follow, mut next_mru, mut prev) = (false, false, false, false, false, false, false, false);
         let mut jump: Option<usize> = None;
         let mut wrap = false;
+        let (mut reopen, mut shift) = (false, 0);
         // An extra Shift or Alt still matches a shorter shortcut, so the longer one is taken first.
         ctx.input_mut(|i| {
             save_as = i.consume_key(cs, Key::S);
@@ -1250,6 +1338,13 @@ impl App {
             open = i.consume_key(c, Key::O);
             wrap = i.consume_key(cs, Key::W);
             close = i.consume_key(c, Key::W);
+            reopen = i.consume_key(cs, Key::T);
+            if i.consume_key(cs, Key::PageUp) {
+                shift = -1;
+            }
+            if i.consume_key(cs, Key::PageDown) {
+                shift = 1;
+            }
             follow = i.consume_key(cs, Key::F);
             settings_key = i.consume_key(c, Key::Comma);
             palette_key = i.consume_key(cs, Key::P);
@@ -1293,6 +1388,12 @@ impl App {
         }
         if close {
             self.request_close(a);
+        }
+        if reopen {
+            self.reopen_closed(ctx);
+        }
+        if shift != 0 {
+            self.shift_tab(shift);
         }
         if wrap {
             self.dialog = Some(Dialog::Wrap { text: "80".into(), error: None, fresh: true });
@@ -1642,6 +1743,10 @@ impl App {
                     if ui.add(mi("Close Tab", "Ctrl+W")).clicked() {
                         ui.close_menu();
                         self.request_close(a);
+                    }
+                    if ui.add(mi("Reopen Closed Tab", "Ctrl+Shift+T")).clicked() {
+                        ui.close_menu();
+                        self.reopen_closed(ui.ctx());
                     }
                     ui.separator();
                     if ui.add(mi("Settings…", "Ctrl+,")).clicked() {
@@ -2158,6 +2263,18 @@ impl App {
                         ui.close_menu();
                         self.switch_visual(-1);
                     }
+                    if ui.add(mi("Pin or Unpin Tab", "")).clicked() {
+                        ui.close_menu();
+                        self.toggle_pin(self.active);
+                    }
+                    if ui.add(mi("Move Tab Left", "Ctrl+Shift+PageUp")).clicked() {
+                        ui.close_menu();
+                        self.shift_tab(-1);
+                    }
+                    if ui.add(mi("Move Tab Right", "Ctrl+Shift+PageDown")).clicked() {
+                        ui.close_menu();
+                        self.shift_tab(1);
+                    }
                 });
                 submenu(ui, "Help", |ui| {
                     if ui.add(mi("Keyboard Shortcuts", "F1")).clicked() {
@@ -2224,21 +2341,50 @@ impl App {
         let mut close_others = None;
         let mut close_right = None;
         let mut new_tab = false;
+        let mut pin = None;
+        let mut dropped = None;
+        let pinned_count = self.pinned_count();
+        let overflow = self.tabs_overflow;
         egui::TopBottomPanel::top("tabs").frame(tab_frame(ctx)).show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The action buttons keep their space; the tabs scroll in what is left.
                 self.action_buttons(ui);
+                let mut list_width = 0.0;
+                if overflow {
+                    let list = ui.menu_button("⏷", |ui| {
+                        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                            for (i, label) in labels.iter().enumerate() {
+                                if ui.selectable_label(i == self.active, label).clicked() {
+                                    activate = Some(i);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    });
+                    list_width = list.response.rect.width() + ui.spacing().item_spacing.x;
+                    list.response.on_hover_text("All tabs");
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                egui::ScrollArea::horizontal().id_salt("tab_scroll").show(ui, |ui| {
+                let strip = egui::ScrollArea::horizontal().id_salt("tab_scroll").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
+                        let mut rects = Vec::with_capacity(labels.len());
+                        let mut dragged = None;
                         for (i, label) in labels.iter().enumerate() {
                             let active = i == self.active;
-                            let (r, close_clicked) = tab_button(ui, i, label, active);
+                            let pinned = self.tabs[i].pinned;
+                            let (r, close_clicked) = tab_button(ui, i, label, active, pinned);
                             let r = match &self.tabs[i].path {
                                 Some(p) => r.on_hover_text(p.display().to_string()),
                                 None => r,
                             };
+                            rects.push(r.rect);
+                            if r.drag_started_by(egui::PointerButton::Primary) {
+                                activate = Some(i);
+                            }
+                            if r.dragged_by(egui::PointerButton::Primary) || r.drag_stopped_by(egui::PointerButton::Primary) {
+                                dragged = Some((i, r.drag_stopped()));
+                            }
                             if active && self.session_dirty {
                                 r.scroll_to_me(None);
                             }
@@ -2247,10 +2393,14 @@ impl App {
                             } else if r.clicked() {
                                 activate = Some(i);
                             }
-                            if r.middle_clicked() {
+                            if r.middle_clicked() && !pinned {
                                 close.push(i);
                             }
                             r.context_menu(|ui| {
+                                if ui.button(if pinned { "Unpin Tab" } else { "Pin Tab" }).clicked() {
+                                    pin = Some(i);
+                                    ui.close_menu();
+                                }
                                 if ui.button("Close").clicked() {
                                     close.push(i);
                                     ui.close_menu();
@@ -2275,12 +2425,32 @@ impl App {
                                 }
                             });
                         }
+                        if let (Some((from, stopped)), Some(at)) = (dragged, ui.ctx().pointer_latest_pos()) {
+                            // The gap under the pointer, kept inside the group of the dragged tab.
+                            let gap = rects.iter().filter(|r| r.center().x < at.x).count();
+                            let gap = if from < pinned_count { gap.min(pinned_count) } else { gap.max(pinned_count) };
+                            if stopped {
+                                dropped = Some((from, gap));
+                            } else {
+                                let x = if gap < rects.len() { rects[gap].left() } else { rects[gap - 1].right() };
+                                ui.painter().vline(x, rects[from].y_range(), egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color));
+                                // Scroll along when dragging past an end.
+                                ui.scroll_to_rect(egui::Rect::from_center_size(at, egui::vec2(48.0, 1.0)), None);
+                                ui.ctx().request_repaint();
+                            }
+                        }
                         ui.add_space(6.0);
                         if ui.add(egui::Button::new("+").min_size(egui::vec2(24.0, 24.0))).on_hover_text(crate::ui::keys("New tab (Ctrl+N)")).clicked() {
                             new_tab = true;
                         }
                     });
                 });
+                // Would the tabs fit without the list button? Decides the next frame.
+                let fits = strip.content_size.x <= strip.inner_rect.width() + 0.5;
+                if fits == overflow && (!fits || strip.content_size.x <= strip.inner_rect.width() + list_width + 0.5) {
+                    self.tabs_overflow = !fits;
+                    ui.ctx().request_repaint();
+                }
                 });
             });
         });
@@ -2294,10 +2464,10 @@ impl App {
         let mut ids: Vec<u64> = close.iter().filter_map(|&i| self.tabs.get(i).map(|t| t.id)).collect();
         if let Some(keep) = close_others {
             let keep_id = self.tabs[keep].id;
-            ids.extend(self.tabs.iter().map(|t| t.id).filter(|&id| id != keep_id));
+            ids.extend(self.tabs.iter().filter(|t| !t.pinned).map(|t| t.id).filter(|&id| id != keep_id));
         }
         if let Some(from) = close_right {
-            ids.extend(self.tabs.iter().skip(from + 1).map(|t| t.id));
+            ids.extend(self.tabs.iter().skip(from + 1).filter(|t| !t.pinned).map(|t| t.id));
         }
         ids.dedup();
         for id in ids {
@@ -2307,6 +2477,13 @@ impl App {
                     break; // finish the prompt first
                 }
             }
+        }
+        if let Some(i) = pin {
+            self.toggle_pin(i);
+        }
+        if let Some((from, gap)) = dropped {
+            let to = tabs::drop_index(pinned_count, self.tabs.len(), from, gap);
+            self.move_tab(from, to);
         }
     }
 
@@ -2408,6 +2585,7 @@ impl App {
                 } else {
                     String::new()
                 };
+                let sel = if self.active_is_markdown() { format!("{}{}", self.markdown_counts(ui, a), sel) } else { sel };
                 ui.label(format!(
                     "{sel}Ln {}, Col {} | {} lines | {}{}{} | {}{}{}",
                     e.line_of(head) + 1,
@@ -2607,6 +2785,9 @@ impl App {
                         }
                         if show("markdown lint") {
                             ui.checkbox(&mut s.markdown_lint, "Markdown lint (squiggles and problems list)");
+                        }
+                        if show("markdown wrap selection") {
+                            ui.checkbox(&mut s.markdown_wrap_selection, "Markdown: typing * _ ` [ ( ~ wraps the selection, pasting a URL over it makes a link");
                         }
                         if show("indent guides") {
                             ui.checkbox(&mut s.indent_guides, "Indent guides");
@@ -3228,7 +3409,7 @@ impl App {
 /// One flat tab with a thin line after it: the name and a close cross, both centred. The cross
 /// shows on the active tab and under the pointer; it lies on top of the tab and takes its own
 /// clicks. Returns the tab and whether closing was asked for.
-fn tab_button(ui: &mut egui::Ui, i: usize, label: &str, active: bool) -> (egui::Response, bool) {
+fn tab_button(ui: &mut egui::Ui, i: usize, label: &str, active: bool, pinned: bool) -> (egui::Response, bool) {
     use egui::{pos2, vec2, Rect, Sense, Stroke};
     const LEFT: f32 = EDGE;
     const GAP: f32 = 8.0;
@@ -3238,14 +3419,22 @@ fn tab_button(ui: &mut egui::Ui, i: usize, label: &str, active: bool) -> (egui::
     let color = if active { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), egui::TextStyle::Button.resolve(ui.style()), color);
     let size = vec2(LEFT + galley.size().x + GAP + CROSS + RIGHT, HEIGHT.max(galley.size().y + 12.0));
-    let (rect, tab) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, tab) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let cross = Rect::from_center_size(pos2(rect.right() - RIGHT - CROSS / 2.0, rect.center().y), vec2(CROSS, CROSS));
-    let x = ui.interact(cross, ui.id().with(("tab_close", i)), Sense::click());
     if active {
         ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
     }
     ui.painter().vline(rect.right() - 0.5, rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
     ui.painter().galley(pos2(rect.left() + LEFT, rect.center().y - galley.size().y / 2.0), galley, color);
+    if pinned {
+        // A pin mark where the cross would be; there is nothing to click.
+        let c = cross.center();
+        ui.painter().circle_filled(c + vec2(0.0, -3.0), 3.5, color);
+        ui.painter().line_segment([c + vec2(-4.5, 1.0), c + vec2(4.5, 1.0)], Stroke::new(1.3_f32, color));
+        ui.painter().line_segment([c + vec2(0.0, 1.0), c + vec2(0.0, 7.0)], Stroke::new(1.3_f32, color));
+        return (tab, false);
+    }
+    let x = ui.interact(cross, ui.id().with(("tab_close", i)), Sense::click());
     if active || tab.hovered() || x.hovered() {
         if x.hovered() {
             ui.painter().rect_filled(cross, 4.0, ui.visuals().text_color().gamma_multiply(0.18));

@@ -42,6 +42,7 @@ window manager, real hardware).
 | TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown; macOS: Cmd+Q, Dock Quit and logout with unsaved text |
 | TAB-4 | app `tab3_tab4_*`, `tab4_*` | D |
 | TAB-5 | `instance` unit tests; app `tab5_*` | D: two real processes |
+| TAB-7 | app `r3_*`; `core::tabs`, `core::session` | D: drag feel, pin mark, overflow list |
 | TAB-6 | `paths` unit tests; app `tab6_*` | G: portable folder |
 | EDT-1 | `core::editor` movement and selection; `ui::editor_view` mouse tests; app `app6_*` | B |
 | EDT-2 | `core::editor` undo tests, random-operation test | |
@@ -77,7 +78,9 @@ window manager, real hardware).
 | MD-5 | `core::editor::md`, `core::mdtext`; app `md5_*` | F |
 | MD-6 | `core::editor::md` links and images, `core::mdtext` image paths; app `md6_*` (picker replaced) | F: Ctrl+K with a real clipboard URL; Ctrl+Shift+I on each system (dialog, filter, cancel) |
 | MD-7 | app `md7_*` | F: problems list buttons |
-| MD-8 | `core::mdrender` blocks, lines and link targets; app `md8_*` (split, preview only, narrow window, images, links, scroll sync) | F: look of headings, tables, code and images; Ctrl+Shift+M and Ctrl+Shift+U on each system; click a web link |
+| MD-8 | `core::mdrender` blocks, lines and link targets; app `md8_*` (split, preview only, narrow window, images, links, scroll sync, task box click), `core::highlight` fence colours | F: look of headings, tables, code and images; Ctrl+Shift+M and Ctrl+Shift+U on each system; click a web link |
+| MD-9 | `core::mdtext` headings, fences, word count, reading time; app `md9_*` | F: pick a heading with the keyboard; counts while typing |
+| MD-10 | `core::editor::md` `md10_*` (wrap on typing, paste URL over selection) | F: type and paste in a real window, setting off |
 | MD001 | `core::mdlint` | |
 | MD002 | `core::mdlint` | |
 | MD003 | `core::mdlint` | |

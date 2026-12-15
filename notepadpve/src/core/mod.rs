@@ -14,6 +14,7 @@ pub mod mdtext;
 pub mod update;
 pub mod search;
 pub mod session;
+pub mod tabs;
 pub mod theme;
 pub mod textops;
 pub mod settings;

@@ -343,6 +343,17 @@ impl Default for Highlighter {
     }
 }
 
+/// Colour spans per line of a fenced code block; an empty or unknown language gives none (plain).
+pub fn fence_spans(lang: &str, text: &str) -> Vec<Vec<Span>> {
+    let lang = lang.trim();
+    let found = LANGS.iter().position(|l| l.name.eq_ignore_ascii_case(lang) || l.exts.iter().any(|e| e.eq_ignore_ascii_case(lang)));
+    let Some(found) = found.filter(|_| !lang.is_empty()) else { return Vec::new() };
+    let mut h = Highlighter::new();
+    h.set_language(Some(found));
+    let rope = Rope::from_str(text);
+    h.lines(&rope, 1, 0, 0, rope.len_lines().saturating_sub(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +444,14 @@ mod tests {
         rope.remove(0..2); // "/*" removed from line 0
         let l1 = h.lines(&rope, 2, 0, 1, 1);
         assert!(!l1[0].iter().any(|s| s.cat == Cat::Comment));
+    }
+
+    #[test]
+    fn md8_fenced_code_gets_colours_and_unknown_languages_stay_plain() {
+        let spans = fence_spans("rust", "fn main() {}\n");
+        assert!(spans.first().is_some_and(|l| l.iter().any(|s| s.cat != Cat::Plain)), "{spans:?}");
+        assert!(!fence_spans("RS", "let x = 1;\n").is_empty(), "extensions and case work");
+        assert!(fence_spans("nonsense-lang", "fn main() {}\n").is_empty());
+        assert!(fence_spans("", "fn main() {}\n").is_empty());
     }
 }

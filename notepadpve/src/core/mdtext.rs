@@ -414,6 +414,65 @@ pub fn inline_state(line: &str, col: usize) -> (bool, bool, bool, bool, bool) {
     (bold, italic, strike, code, hl)
 }
 
+// ---- headings and counts ----
+
+/// An ATX heading of a document: 0-based line, level 1..=6 and the title without markers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub line: usize,
+    pub level: usize,
+    pub title: String,
+}
+
+/// Fence marker of a line (three or more backticks or tildes, up to 3 spaces indent): the fence
+/// character and its length.
+fn fence_marker(line: &str) -> Option<(char, usize)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = t.chars().take_while(|&x| x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// All headings of a document in order; lines inside fenced code do not count.
+pub fn headings(text: &str) -> Vec<Heading> {
+    let mut out = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for (line, raw) in text.lines().enumerate() {
+        if let Some((c, n)) = fence_marker(raw) {
+            match fence {
+                None => fence = Some((c, n)),
+                Some((fc, fnn)) if fc == c && n >= fnn && raw.trim().chars().all(|x| x == c) => fence = None,
+                _ => {}
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        if let Some((level, start)) = heading(raw) {
+            let title: String = raw.chars().skip(start).collect();
+            let title = title.trim().trim_end_matches('#').trim_end().to_owned();
+            if !title.is_empty() {
+                out.push(Heading { line, level, title });
+            }
+        }
+    }
+    out
+}
+
+/// Words of a text: runs of non-white characters that contain a letter or digit.
+pub fn word_count(text: &str) -> usize {
+    text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+}
+
+/// Reading time in whole minutes at 200 words per minute, rounded up; 0 for no words.
+pub fn reading_minutes(words: usize) -> usize {
+    words.div_ceil(200)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,5 +588,25 @@ mod tests {
     fn strip_inline_keeps_the_text() {
         assert_eq!(strip_inline("**bold** and `code` ~~gone~~ ==hi== *it*"), "bold and code gone hi it");
         assert_eq!(strip_inline("snake_case"), "snake_case");
+    }
+
+    #[test]
+    fn md9_headings_skip_fenced_code_and_trim_markers() {
+        let t = "# One\n```\n# not\n```\ntext\n~~~sh\n## nor\n~~~\n## Two ##\n####### seven\n#nospace\n";
+        let h = super::headings(t);
+        assert_eq!(h, vec![Heading { line: 0, level: 1, title: "One".into() }, Heading { line: 8, level: 2, title: "Two".into() }]);
+    }
+
+    #[test]
+    fn md9_longer_fence_is_not_closed_by_a_shorter_one() {
+        let t = "````\n```\n# in\n````\n# out\n";
+        assert_eq!(super::headings(t), vec![Heading { line: 4, level: 1, title: "out".into() }]);
+    }
+
+    #[test]
+    fn md9_word_count_and_reading_time() {
+        assert_eq!(word_count("Hello, world -- and  x\n- y"), 5);
+        assert_eq!(word_count(""), 0);
+        assert_eq!((reading_minutes(0), reading_minutes(1), reading_minutes(200), reading_minutes(201)), (0, 1, 1, 2));
     }
 }

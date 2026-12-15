@@ -50,6 +50,8 @@ pub struct Settings {
     pub folding: bool,
     /// Markdown lint (squiggles and the problems list) in Markdown documents.
     pub markdown_lint: bool,
+    /// Markdown: typing `* _ ` [ ( ~` with a selection wraps it; pasting a URL over a selection makes a link.
+    pub markdown_wrap_selection: bool,
     pub show_whitespace: bool,
     pub show_eol: bool,
     pub highlight_current_line: bool,
@@ -70,7 +72,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { zoom: 100, ask_on_close: true, markdown_view: "source".into(), restore_session: true, backup_delay_ms: 3000, backup_max_interval_s: 30, default_encoding: "utf-8".into(), theme: "system".into(), title_format: "name_folder".into(), line_numbers: false, highlight_syntax: true, file_watch: "ask".into(), word_wrap: false, single_instance: true, update_url: DEFAULT_UPDATE_URL.into(), indent_guides: true, match_braces: true, folding: true, markdown_lint: true, show_whitespace: false, show_eol: false, highlight_current_line: false, mark_occurrences: true, long_line_column: 0, window_w: 0.0, window_h: 0.0, window_maximized: false, favorite_folders: Vec::new(), recent_files: Vec::new(), recent_folders: Vec::new(), quick_open_subfolders: false, quick_open_contents: false }
+        Settings { zoom: 100, ask_on_close: true, markdown_view: "source".into(), restore_session: true, backup_delay_ms: 3000, backup_max_interval_s: 30, default_encoding: "utf-8".into(), theme: "system".into(), title_format: "name_folder".into(), line_numbers: false, highlight_syntax: true, file_watch: "ask".into(), word_wrap: false, single_instance: true, update_url: DEFAULT_UPDATE_URL.into(), indent_guides: true, match_braces: true, folding: true, markdown_lint: true, markdown_wrap_selection: true, show_whitespace: false, show_eol: false, highlight_current_line: false, mark_occurrences: true, long_line_column: 0, window_w: 0.0, window_h: 0.0, window_maximized: false, favorite_folders: Vec::new(), recent_files: Vec::new(), recent_folders: Vec::new(), quick_open_subfolders: false, quick_open_contents: false }
     }
 }
 

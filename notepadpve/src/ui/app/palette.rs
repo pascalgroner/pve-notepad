@@ -18,6 +18,8 @@ pub struct Palette {
     sel: usize,
     /// Scroll to the selection (set when the keyboard moved it).
     scroll: bool,
+    /// Hint text of the input line.
+    hint: &'static str,
 }
 
 pub use crate::core::filesearch::score;
@@ -68,6 +70,7 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
         a.save_tab(i, true, None);
     });
     add(v, "File", "Close Tab", "Ctrl+W", |a, _| a.request_close(a.active));
+    add(v, "File", "Reopen Closed Tab", "Ctrl+Shift+T", |a, c| a.reopen_closed(c));
     add(v, "File", "About PVE Notepad…", "", |a, _| a.open_about());
     add(v, "File", "Settings…", "Ctrl+,", |a, _| a.settings_ui = Some(SettingsUi::default()));
     add(v, "Help", "Keyboard Shortcuts", "F1", |a, _| a.open_shortcuts());
@@ -166,6 +169,7 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
         let md = x.md;
         add(v, "Markdown", &format!("Markdown: {}", x.label), super::markdown::keys_static(i), move |a, c| a.md_action(md, c));
     }
+    add(v, "Markdown", "Go to Heading…", "", |a, _| a.open_heading_palette());
     for (cmd, label, _) in super::tools::SQL_COMMANDS {
         let cmd = *cmd;
         add(v, "SQL", &format!("SQL: {label}"), "", move |a, c| a.sql_action(cmd, c));
@@ -272,6 +276,9 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
     add(v, "View", "Toggle Follow File", "Ctrl+Shift+F", |a, _| a.toggle_follow(a.active));
     add(v, "View", "Next Tab (most recently used)", "Ctrl+Tab", |a, _| a.switch_mru());
     add(v, "View", "Previous Tab", "Ctrl+Shift+Tab", |a, _| a.switch_visual(-1));
+    add(v, "View", "Pin or Unpin Tab", "", |a, _| a.toggle_pin(a.active));
+    add(v, "View", "Move Tab Left", "Ctrl+Shift+PageUp", |a, _| a.shift_tab(-1));
+    add(v, "View", "Move Tab Right", "Ctrl+Shift+PageDown", |a, _| a.shift_tab(1));
     for key in ["system", "light", "dark"].map(str::to_owned).into_iter().chain(app.user_themes.iter().map(|t| t.name.clone())) {
         let label = match key.as_str() {
             "system" => "System".to_owned(),
@@ -287,7 +294,22 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
 
 impl App {
     pub(super) fn open_palette(&mut self) {
-        self.palette = Some(Palette { entries: commands(self), query: String::new(), sel: 0, scroll: true });
+        self.palette = Some(Palette { entries: commands(self), query: String::new(), sel: 0, scroll: true, hint: "Type a command…" });
+    }
+
+    /// Go to Heading: the palette with the headings of the active Markdown document.
+    pub(super) fn open_heading_palette(&mut self) {
+        if !self.active_is_markdown() {
+            self.message = Some("Go to Heading works in Markdown documents".into());
+            return;
+        }
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let entries = heading_entries(&t.view.editor.text());
+        if entries.is_empty() {
+            self.message = Some("No headings in this document".into());
+            return;
+        }
+        self.palette = Some(Palette { entries, query: String::new(), sel: 0, scroll: true, hint: "Type a heading…" });
     }
 
     /// Draw the palette and run the picked command.
@@ -314,7 +336,7 @@ impl App {
         egui::Area::new(egui::Id::new("palette")).anchor(egui::Align2::CENTER_TOP, [0.0, 56.0]).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(560.0);
-                let edit = egui::TextEdit::singleline(&mut p.query).hint_text("Type a command…").desired_width(f32::INFINITY);
+                let edit = egui::TextEdit::singleline(&mut p.query).hint_text(p.hint).desired_width(f32::INFINITY);
                 let r = ui.add(edit);
                 r.request_focus();
                 ui.add_space(4.0);
@@ -376,6 +398,24 @@ impl App {
             f(self, ctx);
         }
     }
+}
+
+/// One palette entry per heading, indented by level; running it moves the caret to the heading.
+pub fn heading_entries(text: &str) -> Vec<Entry> {
+    crate::core::mdtext::headings(text)
+        .into_iter()
+        .map(|h| {
+            let line = h.line + 1;
+            let group = ["H1", "H2", "H3", "H4", "H5", "H6"][h.level - 1];
+            let run: Run = Box::new(move |a, _| {
+                if let Some(t) = a.tabs.get_mut(a.active) {
+                    t.view.editor.goto_line(line, 1);
+                    t.view.follow_caret = true;
+                }
+            });
+            Entry { name: format!("{}{}", "   ".repeat(h.level - 1), h.title), group, keys: "".into(), run }
+        })
+        .collect()
 }
 
 pub struct Shortcuts {

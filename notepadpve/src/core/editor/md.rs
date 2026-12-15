@@ -291,6 +291,19 @@ impl Editor {
         true
     }
 
+    /// Flip the task box on one source line (a click on the box in the preview); the selection stays.
+    pub fn md_toggle_task_at(&mut self, line: usize) -> bool {
+        if line >= self.line_count() {
+            return false;
+        }
+        let Some(done) = mdtext::list_item(&self.line_str(line)).and_then(|i| i.task.map(|d| (d, i.marker_end))) else { return false };
+        let p = self.line_start(line) + done.1 + 1;
+        let keep = self.sel;
+        self.replace_many(&[(p, p + 1, if done.0 { " " } else { "x" }.to_owned())]);
+        self.set_selection_keep_history(keep);
+        true
+    }
+
     /// True when the caret line is a task item (Ctrl+Enter toggles it instead of completing a word).
     pub fn md_on_task_line(&self) -> bool {
         mdtext::list_item(&self.line_str(self.line_of(self.sel.head))).is_some_and(|i| i.task.is_some())
@@ -565,6 +578,43 @@ impl Editor {
         let spans = mdtext::cell_spans(&lines[0]);
         self.set_selection_keep_history(Selection { anchor: ls + spans[0].0, head: ls + spans[0].1 });
         true
+    }
+
+    // ---- typing and pasting over a selection ----
+
+    /// Typing `* _ ` [ ( ~` with a selection wraps it in the pair and keeps it selected.
+    /// Returns false (nothing done) without a selection or for other text.
+    pub fn md_type_wrap(&mut self, typed: &str) -> bool {
+        let close = match typed {
+            "*" => "*",
+            "_" => "_",
+            "`" => "`",
+            "[" => "]",
+            "(" => ")",
+            "~" => "~",
+            _ => return false,
+        };
+        let (a, b) = self.sel.range();
+        if a == b {
+            return false;
+        }
+        let inner = self.doc.rope.slice(a..b).to_string();
+        self.replace_many(&[(a, b, format!("{typed}{inner}{close}"))]);
+        self.set_selection_keep_history(Selection { anchor: a + 1, head: b + 1 });
+        true
+    }
+
+    /// Pasting one web or mail address over a selection makes `[selection](url)` (one undo step).
+    /// Returns false (nothing done) for other clipboard text or without a selection.
+    pub fn md_paste_url(&mut self, clip: &str) -> bool {
+        let url = clip.trim();
+        let ok = (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:"))
+            && url.len() > 8
+            && !url.chars().any(char::is_whitespace);
+        if !ok || self.sel.is_empty() {
+            return false;
+        }
+        self.md_link_with(Some(url))
     }
 
     // ---- links ----
@@ -931,5 +981,40 @@ mod tests {
         e.select_range(2, 6);
         e.md_ref_link();
         assert_eq!(text(&e), "a [link][1]\n[1]: ");
+    }
+
+    #[test]
+    fn md10_typing_a_marker_wraps_the_selection() {
+        for (t, want) in [("*", "*word*"), ("_", "_word_"), ("`", "`word`"), ("[", "[word]"), ("(", "(word)"), ("~", "~word~")] {
+            let mut e = ed("a word b");
+            e.set_selection_keep_history(Selection { anchor: 2, head: 6 });
+            assert!(e.md_type_wrap(t));
+            assert_eq!(text(&e), format!("a {want} b"));
+            assert_eq!(picked(&e), "word");
+        }
+        let mut e = ed("x");
+        assert!(!e.md_type_wrap("*"), "no selection");
+        e.set_selection_keep_history(Selection { anchor: 0, head: 1 });
+        assert!(!e.md_type_wrap("a"), "other text");
+    }
+
+    #[test]
+    fn md10_pasting_a_url_over_a_selection_makes_a_link() {
+        let mut e = ed("see docs here");
+        e.set_selection_keep_history(Selection { anchor: 4, head: 8 });
+        assert!(e.md_paste_url(" https://example.com/a \n"));
+        assert_eq!(text(&e), "see [docs](https://example.com/a) here");
+        e.undo();
+        assert_eq!(text(&e), "see docs here");
+        e.set_selection_keep_history(Selection { anchor: 4, head: 8 });
+        assert!(e.md_paste_url("mailto:a@b.ch"));
+        for plain in ["example.com", "https://a b", "two https://x.ch", "https://"] {
+            let mut e = ed("see docs");
+            e.set_selection_keep_history(Selection { anchor: 4, head: 8 });
+            assert!(!e.md_paste_url(plain), "{plain}");
+        }
+        let mut e = ed("see");
+        e.move_to(3, false);
+        assert!(!e.md_paste_url("https://example.com"), "no selection stays plain");
     }
 }
