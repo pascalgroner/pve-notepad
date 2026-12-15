@@ -1834,6 +1834,7 @@ fn r3_the_overflow_button_lists_tabs_that_do_not_fit() {
     assert!(entry.y > button.y + 10.0, "in the list, not the strip");
     click(&mut h, entry);
     assert_eq!(h.app.active, 0);
+}
 
 #[test]
 fn md9_go_to_heading_jumps_and_status_bar_counts_words() {
