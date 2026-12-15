@@ -220,3 +220,4 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | R-14 | Translations; screen-reader support; plug-in API | |
 | R-15 | Script conversion for further dialects and further SQL, text, JSON, XML and CSV tools | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |
 | R-16 | Quick Open: rename and reorder favourites, favourites in Save As, regular expressions in the text search, replace in files | [QUICK-OPEN.md](QUICK-OPEN.md) |
+| R-17 | Markdown improvements: outline, folding, paste and drop of links and images, completion, preview code colours, more lint rules | tasks MDI-1 to MDI-26 in [MARKDOWN-IMPROVEMENTS.md](MARKDOWN-IMPROVEMENTS.md) |
