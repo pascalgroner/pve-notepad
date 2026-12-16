@@ -32,6 +32,7 @@ SHA256 checksums. Details and first-start notes for macOS and Linux: [docs/DOWNL
 | Command palette | `Ctrl+Shift+P` |
 | All shortcuts | `F1` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` (plain, backslash escapes, regular expressions) |
+| Find / replace in files | `Ctrl+Shift+H` (a folder or the open tabs, preview before replacing) |
 | Column mode | `Alt+C` or `Alt+drag` |
 | Markdown preview: beside the source / alone | `Ctrl+Shift+M` / `Ctrl+Shift+U` |
 | Markdown formatting | bar below the menu, or `Ctrl+B`, `Ctrl+I`, `Ctrl+K`, `Ctrl+1..6` |

@@ -1,7 +1,7 @@
 # Quick Open: favourite folders and file search
 
 Status: **built** in 0.9.59 (FIL-10 to FIL-12 in [SPECIFICATION.md](SPECIFICATION.md)); what is still open is
-request R-16 and section 3.
+request R-16 and section 3; regular expressions and replace in files are in Find in Files (FIL-13, Ctrl+Shift+H).
 
 Requested: favourite folders marked with a star on a folder or on the folder that contains a file; search a file by
 name with completion; a checkbox to include subfolders; compact and complete in its use.

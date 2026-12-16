@@ -244,6 +244,25 @@ impl Compiled {
         out
     }
 
+    /// Every match in `text` as byte range and replacement text, in ascending order, at most
+    /// `limit`. The same matches and replacements as `replace_edits`, without a rope.
+    pub fn replacements(&self, text: &str, limit: usize) -> Vec<(usize, usize, String)> {
+        self.re
+            .captures_iter(text)
+            .take(limit)
+            .filter_map(|caps| {
+                let m = caps.get(0)?;
+                let mut out = String::new();
+                if self.spec.mode == Mode::Regex {
+                    expand_template(&self.template, &caps, &mut out);
+                } else {
+                    out.push_str(&self.template);
+                }
+                Some((m.start(), m.end(), out))
+            })
+            .collect()
+    }
+
     /// Expand the replacement for the match that starts at char `start`.
     fn expand(&self, text: &str, byte_start: usize) -> Option<(usize, usize, String)> {
         let caps = self.re.captures_at(text, byte_start)?;

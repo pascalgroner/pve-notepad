@@ -6,6 +6,7 @@ pub mod fileio;
 pub mod filesearch;
 pub mod fold;
 pub mod follow;
+pub mod grep;
 pub mod highlight;
 pub mod logfmt;
 pub mod mdlint;

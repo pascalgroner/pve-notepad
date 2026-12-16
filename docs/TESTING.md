@@ -38,6 +38,7 @@ window manager, real hardware).
 | FIL-10 | `core::filesearch`; app `open1_*`, `fil10_*`, `ui::app::quickopen` | D: panel on a real screen, network folder |
 | FIL-11 | app `open3_*`, `open8_*`, `fil11_*` | D: Alt+1..9, greyed favourite |
 | FIL-12 | `core::filesearch` (stop, unreadable folder, skipped folders); app `open3_open5_*` | D: slow network folder, Stop |
+| FIL-13 | `core::grep` (hits, filter, glob, replace keeps encoding and line endings, refusals); app `fil13_*` | D: panel on a real screen (rows, marks, resize), a large folder, Stop, replace in a folder under version control |
 | TAB-1 | app `tab1_tab2_*` | D: strip scrolling, tooltip |
 | TAB-2 | app `tab1_tab2_*`, `fil6_tab2_*` | D: middle click, context menu |
 | TAB-3 | app `tab3_*`; `core::session` | D: kill, shutdown; macOS: Cmd+Q, Dock Quit and logout with unsaved text |

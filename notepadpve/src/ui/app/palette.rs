@@ -88,6 +88,8 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
             a.find.open_panel(&t.view, true);
         }
     });
+    add(v, "Edit", "Find in Files…", "Ctrl+Shift+H", |a, _| a.open_grep(false));
+    add(v, "Edit", "Replace in Files…", "", |a, _| a.open_grep(true));
     add(v, "Edit", "Find Next", "F3", |a, _| {
         if let Some(t) = a.tabs.get_mut(a.active) {
             a.find.find_again(&mut t.view, true);
