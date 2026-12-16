@@ -5,9 +5,23 @@ name: Release
 # then updates version.json on the default branch (read by File > About > Check new Version).
 # Only the release job may write to the repository. Actions are pinned to a commit (the comment
 # names the version), and release builds use no build cache.
+#
+# Dry run: the same build jobs run, without the release job, on a manual start (Actions > Release >
+# Run workflow) and on every pull request that changes the packaging or this file. Never tag before
+# a dry run of the commit to be tagged is green (docs/RELEASING.md).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/**"
+      - "tools/make_dmg.py"
+      - "tools/make_icns.py"
+      - "tools/build_installer.py"
+      - "tools/package.py"
+      - "branding/**"
 
 permissions:
   contents: read
