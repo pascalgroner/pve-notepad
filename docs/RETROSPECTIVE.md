@@ -43,11 +43,11 @@ Went badly
 
 | Id | Action | Why | Size |
 | --- | --- | --- | --- |
-| A-1 | Run the Release workflow as a dry run on every change to `tools/make_dmg.py`, `packaging/**` or `release.yml` (manual trigger or pull request, build jobs only, no release step) | The 0.9.67 failure | S |
-| A-2 | Release checklist in RELEASING.md: CI green on `main`, dry run green, then tag; never tag before the dry run | Same | S |
-| A-3 | Enable the build hook (`git config core.hooksPath .githooks`) or make `tools/bump_build.py` run in the release PR template; document one choice | Manual bumps, unreleased versions | S |
-| A-4 | Changelog fragments: one small file per feature under `docs/changes/`, joined by `tools/release_notes.py` at release time | Removes the parallel-agent conflicts in CHANGELOG | M |
-| A-5 | Parallel agents: branch from the integration branch, touch only their own files plus a fragment, and no edits to shared docs; merge one at a time with `cargo test` after each | Merge mess | S (rule in CLAUDE.md) |
+| A-1 (done) | Run the Release workflow as a dry run on every change to `tools/make_dmg.py`, `packaging/**` or `release.yml` (manual trigger or pull request, build jobs only, no release step) | The 0.9.67 failure | S |
+| A-2 (done) | Release checklist in RELEASING.md: CI green on `main`, dry run green, then tag; never tag before the dry run | Same | S |
+| A-3 (done) | Enable the build hook (`git config core.hooksPath .githooks`) or make `tools/bump_build.py` run in the release PR template; document one choice | Manual bumps, unreleased versions | S |
+| A-4 (done) | Changelog fragments: one small file per feature under `docs/changes/`, joined by `tools/release_notes.py` at release time | Removes the parallel-agent conflicts in CHANGELOG | M |
+| A-5 (done) | Parallel agents: branch from the integration branch, touch only their own files plus a fragment, and no edits to shared docs; merge one at a time with `cargo test` after each | Merge mess | S (rule in CLAUDE.md) |
 | A-6 | Keep one session per theme and write a short state note at the end of each (this file's section 5 is the template) | Compactions, usage limit | S |
 | A-7 | Manual check on real systems: install and start every 0.9.68 file (Windows setup x64, DMG, Linux tarball), update check, drag and drop of tabs, pin mark, overflow list, task click, status bar counts | Never verified | M, owner |
 | A-8 | Clear the open owner checks V-1 to V-4 in [REVIEW.md](REVIEW.md) | Open since the review | M, owner |

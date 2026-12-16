@@ -13,6 +13,7 @@
 | Hot-exit tests | backup, restore and corruption handling of the session store |
 | Application tests | the whole app on a temporary folder: tabs, files, session restore, keys, status bar, Markdown (`src/ui/app/tests.rs`) |
 | Program tests | the built binary: `--version`, `--help`, exit code of a bad command line (`tests/cli.rs`) |
+| Tool tests | release text and changelog fragments: `cd tools && python -m unittest test_release_notes` |
 
 Rule: a bug that is found later gets a test before the fix. Performance numbers: `cargo run --release --example stage_timing -- <file>`.
 

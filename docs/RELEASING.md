@@ -16,6 +16,8 @@
 
 ## Making a release
 
+0. Join the changelog fragments: `python tools/release_notes.py --pending` shows them, `python tools/release_notes.py --collect <version>` writes the
+   section `## [<version>] - <date>` into `CHANGELOG.md` and deletes the fragments ([docs/changes](changes/README.md)). Commit that with the version.
 1. `CHANGELOG.md` has one section `## [<version>] - <date>` per build that was pushed or merged (not per commit), newest on top;
    earlier sections stay. The release text is all sections since the last published release; preview it with
    `python tools/release_notes.py <version> <last released version>`.
