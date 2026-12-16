@@ -1249,7 +1249,11 @@ fn app5_settings_window_opens_with_its_sections() {
     let mut h = Harness::new();
     h.key(Key::Comma, cmd());
     let s = h.screen();
-    assert!(["Files", "View", "Advanced"].iter().all(|x| s.contains(x)), "{s}");
+    assert!(["Files", "View", "Advanced", "System"].iter().all(|x| s.contains(x)), "{s}");
+    // Shown only: nothing on this page changes the system without a click.
+    h.app.settings_ui.as_mut().unwrap().section = 3;
+    let s = h.screen();
+    assert!(s.contains(if cfg!(windows) { "right-click" } else { "for the terminal" }), "{s}");
 }
 
 #[test]

@@ -11,6 +11,7 @@
 //!   -N, --new-instance  separate window (no hand-over to a running instance)
 //!   -h, --help   -V, --version
 //!       --register-file-types | --unregister-file-types
+//!       --system-integration name=on|off
 //! ```
 
 use std::path::PathBuf;
@@ -31,6 +32,8 @@ pub enum Action {
     Version,
     Register,
     Unregister,
+    /// `--system-integration name=on|off`: one setting of the System page, no window.
+    Integrate(crate::integration::Item, bool),
     /// Message for an unusable command line (exit code 2).
     Error(String),
 }
@@ -56,7 +59,8 @@ pub const USAGE: &str = concat!(
     "      --no-restore   start without the previous session (also --new-session)\n",
     "  -N, --new-instance open a separate window instead of using the running one\n",
     "  -h, --help         this text        -V, --version\n",
-    "      --register-file-types | --unregister-file-types"
+    "      --register-file-types | --unregister-file-types\n",
+    "      --system-integration name=on|off   (path, context-menu, open-with, type:.md, terminal, desktop)"
 );
 
 /// Split `path:12:5` into path, line, column. Only trailing all-digit segments count, and a
@@ -116,6 +120,10 @@ pub fn parse(args: impl IntoIterator<Item = String>, exists: impl Fn(&str) -> bo
             "-V" | "--version" => cli.action = Action::Version,
             "--register-file-types" => cli.action = Action::Register,
             "--unregister-file-types" => cli.action = Action::Unregister,
+            "--system-integration" => match inline.or_else(|| args.next()).and_then(|v| crate::integration::Item::parse_setting(&v)) {
+                Some((item, on)) => cli.action = Action::Integrate(item, on),
+                None => bad(&mut cli, format!("{key} needs name=on or name=off")),
+            },
             "-n" | "--line" | "-c" | "--column" => {
                 let line = key == "-n" || key == "--line";
                 match number(&key, &mut args, inline.as_deref()) {
@@ -207,6 +215,8 @@ mod tests {
         assert_eq!(p(&["--help"]).action, Action::Help);
         assert_eq!(p(&["-V"]).action, Action::Version);
         assert_eq!(p(&["--register-file-types"]).action, Action::Register);
+        assert_eq!(p(&["--system-integration", "path=on"]).action, Action::Integrate(crate::integration::Item::Path, true));
+        assert!(matches!(p(&["--system-integration"]).action, Action::Error(_)));
         assert!(matches!(p(&["--bogus"]).action, Action::Error(_)));
         assert!(matches!(p(&["--line"]).action, Action::Error(_)));
         assert!(matches!(p(&["--line", "0", "a"]).action, Action::Error(_)));

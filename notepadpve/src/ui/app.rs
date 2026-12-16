@@ -11,6 +11,7 @@ use eframe::egui::{self, Key, Modifiers};
 use encoding_rs::Encoding;
 
 mod about;
+mod system;
 mod grep;
 mod markdown;
 mod quickopen;
@@ -60,6 +61,7 @@ pub struct Options {
 struct SettingsUi {
     section: usize,
     filter: String,
+    system: system::SystemPage,
 }
 
 /// Encodings offered in the menus: (label, encoding_rs label, BOM written on save).
@@ -2693,7 +2695,7 @@ impl App {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_min_width(110.0);
-                    for (i, name) in ["Files", "View", "Advanced"].iter().enumerate() {
+                    for (i, name) in ["Files", "View", "Advanced", "System"].iter().enumerate() {
                         if ui.selectable_label(ui_state.section == i, *name).clicked() {
                             ui_state.section = i;
                         }
@@ -2843,6 +2845,11 @@ impl App {
                                 }
                             });
                         }
+                        ui.add_space(8.0);
+                    }
+                    if (ui_state.section == 3 || filtering) && system::WORDS.iter().any(|n| show(n)) {
+                        ui.heading("System");
+                        ui_state.system.show(ui);
                         ui.add_space(8.0);
                     }
                     if (ui_state.section == 2 || filtering) && ["settings file", "themes", "reset"].iter().any(|n| show(n)) {

@@ -102,6 +102,7 @@ window manager, real hardware).
 | APP-10 | app `app10_*`, `vew8_app1_*`; `tests/installer.rs` | D: menu, bar and dialect switch |
 | APP-8 | | G: icons |
 | APP-9 | `tests/installer.rs` (file types, defaults) | G: install, update and uninstall with the options; right-click and double-click; PATH; newer-version prompt |
+| APP-12 | `integration` `app12_*` and tests beside it (fake registry, home folder); app `app5_*` | G on Windows: each switch per user and all users (administrator prompt), update keeps the switches, silent update; G on Linux: command and Open With |
 | UPD | `core::update`; app `app7_upd_*` | G: real download |
 | CLI | `cli` unit tests; `tests/cli.rs` | Windows file-type registration |
 | NFR-1 | | H (and `examples/stage_timing`) |

@@ -35,7 +35,7 @@ The PVE Notepad logo and app icon (folder `branding/`) are part of this project 
 same MIT licence for the files; the name and logo may not be used to suggest endorsement of a
 modified distribution.
 
-## Rust crates (380)
+## Rust crates (381)
 
 | Crate | Version | Licence | Source |
 | --- | --- | --- | --- |
@@ -390,6 +390,7 @@ modified distribution.
 | winit | 0.30.13 | Apache-2.0 | https://github.com/rust-windowing/winit |
 | winnow | 0.7.15 | MIT | https://github.com/winnow-rs/winnow |
 | winnow | 1.0.5 | MIT | https://github.com/winnow-rs/winnow |
+| winreg | 0.55.0 | MIT | https://github.com/gentoo90/winreg-rs |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wit-bindgen |
 | writeable | 0.6.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | x11-dl | 2.21.0 | MIT | https://github.com/AltF02/x11-rs.git |

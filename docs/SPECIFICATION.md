@@ -160,7 +160,8 @@ Code blocks, indented code and code spans are never scanned.
 - **APP-2 Action bar.** Icons in the tab row: Save, Undo, Redo, Find, Follow, Column, history; same actions as the menus. Without the Windows icon font (macOS, Linux) the icons are drawn with lines.
 - **APP-3 Command palette.** Ctrl+Shift+P: fuzzy search over every command with its shortcut; includes Markdown, languages, encodings and themes.
 - **APP-4 Shortcut overview.** F1: every command with its key, grouped, with a filter.
-- **APP-5 Settings.** Ctrl+, opens one window with sections Files, View, Advanced and a search box; changes apply and are saved at once to `notepadpve.toml` next to the program (keys: `zoom`, `markdown_view`, `ask_on_close`, `restore_session`, `backup_delay_ms`, `backup_max_interval_s`, `default_encoding`, `theme`, `title_format`, `line_numbers`, `highlight_syntax`, `file_watch`, `word_wrap`, `single_instance`, `update_url`, `indent_guides`, `match_braces`, `folding`, `markdown_lint`, `show_whitespace`, `show_eol`, `highlight_current_line`, `mark_occurrences`, `long_line_column`, window size). An unreadable file is renamed `.bad` and replaced by defaults with a notice.
+- **APP-5 Settings.** Ctrl+, opens one window with sections Files, View, Advanced, System and a search box; changes apply and are saved at once to `notepadpve.toml` next to the program (keys: `zoom`, `markdown_view`, `ask_on_close`, `restore_session`, `backup_delay_ms`, `backup_max_interval_s`, `default_encoding`, `theme`, `title_format`, `line_numbers`, `highlight_syntax`, `file_watch`, `word_wrap`, `single_instance`, `update_url`, `indent_guides`, `match_braces`, `folding`, `markdown_lint`, `show_whitespace`, `show_eol`, `highlight_current_line`, `mark_occurrences`, `long_line_column`, window size). An unreadable file is renamed `.bad` and replaced by defaults with a notice.
+- **APP-12 System integration** (Settings > System). Each switch acts at once and shows the state read from the system, not a saved setting. Windows: PATH, the right-click entry for every file, the "Open with" entries, and each file type that can open in the program; the same registry entries as the installer writes (APP-9), for all users (after the administrator prompt) when setup installed the program that way, else for this user. macOS: a `notepadpve` command in `~/.local/bin`. Linux: that command, and an application menu and "Open With" entry for this user. A file that is something else is never replaced. Command line: `--system-integration name=on|off`.
 - **APP-6 Status bar.** Position (line, column), selection size, encoding (with origin), line ending, language, problem count, INS/OVR, then a separator and the last message; zoom on the right. A note of up to 40 characters is shown as text; a longer one shows as an Info indicator and a failure as an Error indicator, and clicking it opens the details with a Dismiss button.
 - **APP-11 Look.** Tabs, menu, formatting bar, status bar, editor text and preview start on the same left edge (16 px; the editor keeps 8 px between line numbers or fold marks and the text). Toolbar and status buttons have a slight border in light and dark themes; menu entries stay flat. The status bar is slimmer than the other bars: 28 high, 12 pt text, every button (zoom included) 24 high. The interface uses the system font (Segoe UI, San Francisco). Menu shortcuts are dimmed at the right edge. macOS shows them like the system menus: the signs ⌃ ⌥ ⇧ ⌘ in that order, then the key, all keys in one column, named keys as signs (⇥ ↩ ⎋ ⌦ ⌫ ↑ ↓); without a font that has the signs, words. Windows and Linux write them out (`Ctrl+Shift+S`).
 - **APP-7 About.** Name, description, version (`0.9.<build>`), author, company, support credit, link, Check new Version (see 9), third-party notices.
@@ -170,9 +171,10 @@ Code blocks, indented code and code spans are never scanned.
   - Install for all users (default, `Program Files\pve-notepad`, no space) or only for the current user; the folder can be changed.
   - Option "Add to PATH" (off).
   - Option "Open with" entries for every file type the editor knows (on).
+  - Option "Add Open with PVE Notepad to the right-click menu of every file" (on). On Windows 11 the entry is under "Show more options"; the short menu only takes entries from signed app packages. With it off, only the ticked file types get the entry.
   - File types page: ticked types get "Open with PVE Notepad" on right-click and open in it on double-click; `.md`, `.log`, `.txt` are ticked. A default app the user already chose in Windows stays (Windows does not let programs replace it).
   - Option "Create a desktop shortcut" (off). An update closes a running PVE Notepad first (Restart Manager) and needs Windows 10 or newer.
-  - An update keeps the choices; uninstalling removes the entries and the PATH entry and restores the previous file type defaults.
+  - An update keeps the choices, including changes made later in Settings > System (APP-12); uninstalling removes the entries and the PATH entry and restores the previous file type defaults.
 
 ## 9. Update check (UPD)
 
@@ -193,7 +195,8 @@ notepadpve [options] [file[:line[:col]] ...]
       --no-restore    start without the previous session (also --new-session)
   -N, --new-instance  separate window instead of the running one
   -h, --help   -V, --version
-      --register-file-types | --unregister-file-types   (Windows: "Open with" entries)
+      --register-file-types | --unregister-file-types   (Windows: "Open with" entries and right-click menu entry)
+      --system-integration name=on|off   (one switch of Settings > System)
 ```
 
 The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable command line.

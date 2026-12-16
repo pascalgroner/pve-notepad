@@ -24,7 +24,7 @@ types it opens (`.md`, `.log`, `.txt` are ticked). When it starts it looks for a
 **Portable** (all systems): unpack the archive anywhere and run the program; keep the folder writable to use portable mode
 (settings, log and backups next to the program), or put it below `Program Files`/`/usr/local/bin` and the settings go to your user data folder.
 
-- **Windows:** Windows SmartScreen may warn about an unsigned program: "More info", "Run anyway". Optional: `notepadpve.exe --register-file-types` adds "Open with" entries.
+- **Windows:** Windows SmartScreen may warn about an unsigned program: "More info", "Run anyway". Optional: `notepadpve.exe --register-file-types` adds "Open with" entries and "Open with PVE Notepad" to the right-click menu (Windows 11: under "Show more options").
 - **macOS:** the app is not notarised. First start: right-click `PVE Notepad.app`, "Open", confirm; or in a terminal
   `xattr -dr com.apple.quarantine "PVE Notepad.app"`. Move it to Applications if you like.
 - **Linux:** `tar xzf pve-notepad-<version>-linux-x64.tar.gz`, run `./notepadpve`. For a menu entry copy `notepadpve.desktop` to
