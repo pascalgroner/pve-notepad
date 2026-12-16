@@ -209,7 +209,8 @@ mod tests {
         let port: u16 = info.lines().next().unwrap().parse().unwrap();
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let m = Message { token: "wrong".into(), targets: vec![], stdin: None, wait: false };
-        writeln!(s, "{}", serde_json::to_string(&m).unwrap()).unwrap();
+        // The server may cut the connection before the line is out: a reset here is fine.
+        let _ = writeln!(s, "{}", serde_json::to_string(&m).unwrap());
         assert!(server.rx.recv_timeout(Duration::from_millis(400)).is_err());
     }
 
