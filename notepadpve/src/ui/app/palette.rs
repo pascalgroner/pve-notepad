@@ -176,6 +176,10 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
         let cmd = *cmd;
         add(v, "SQL", &format!("SQL: {label}"), "", move |a, c| a.sql_action(cmd, c));
     }
+    for (cmd, label, _) in super::json::JSON_COMMANDS {
+        let cmd = *cmd;
+        add(v, "JSON", &format!("JSON: {label}"), "", move |a, c| a.json_action(cmd, c));
+    }
     for (op, label) in super::tools::CLEAN_COMMANDS {
         let op = *op;
         add(v, "Manipulation", label, "", move |a, c| a.clean_action(op, c));

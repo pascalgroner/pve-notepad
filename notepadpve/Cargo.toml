@@ -1,6 +1,6 @@
 [package]
 name = "notepadpve"
-version = "0.9.73"
+version = "0.9.74"
 edition = "2021"
 rust-version = "1.89"
 description = "PVE Notepad: a compact cross-platform text editor with first-class Markdown"

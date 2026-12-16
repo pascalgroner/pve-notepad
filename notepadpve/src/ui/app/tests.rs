@@ -1432,6 +1432,25 @@ fn edt14_lists_replace_the_lines_in_one_step() {
 }
 
 #[test]
+fn edt16_json_tools_change_the_text_or_point_at_the_error() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.json", b"{\"b\":1,\"a\":[2]}\n")]);
+    let ctx = h.ctx.clone();
+    assert!(h.screen().contains("Uncomment"), "the JSON bar shows");
+    h.app.json_action(Json::SortKeys, &ctx);
+    assert_eq!(h.text(), "{\n  \"a\": [\n    2\n  ],\n  \"b\": 1\n}\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "{\"b\":1,\"a\":[2]}\n", "one undo step");
+    h.app.json_action(Json::Validate, &ctx);
+    assert_eq!(h.message(), "Valid JSON");
+    let mut h = Harness::with_files(&[("bad.json", b"{\n  \"a\": x\n}\n")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::Format, &ctx);
+    assert!(h.message().starts_with("Line 2, column 8"), "{}", h.message());
+    assert_eq!(h.text(), "{\n  \"a\": x\n}\n");
+}
+
+#[test]
 fn edt14_insert_rows_asks_for_the_delimiter() {
     use super::tools::Sql;
     let mut h = Harness::with_files(&[("q.sql", b"Abc,cde\nXyz,g4d")]);

@@ -64,4 +64,16 @@ Xyz        'Xyz'           3        3
 - [ ] TXT-8 Keep or delete lines that contain a text
 - [ ] TXT-9 Count how often each line occurs
 - [ ] TXT-10 Report of unusual characters
-- [ ] JSON, XML and CSV tools
+- [ ] XML and CSV tools
+- [x] JSON-1 Format, minify, sort names, validate, path, string escaping, comments, JSON Lines (EDT-16)
+
+### JSON proposals
+- [ ] JSON-2 Errors marked while typing, with the reason on hover
+- [ ] JSON-3 Outline tree of the document; click goes to the value
+- [ ] JSON-4 Array of objects to CSV and back
+- [ ] JSON-5 Rows of an array as SQL `INSERT` or `IN` values
+- [ ] JSON-6 Query by path, result in a new tab
+- [ ] JSON-7 Decode the value at the cursor: Base64, JWT, Unix time
+- [ ] JSON-8 Compare two documents regardless of order and layout
+- [ ] JSON-9 `.jsonl` files as JSON Lines
+- [ ] JSON-10 Validate against a JSON Schema

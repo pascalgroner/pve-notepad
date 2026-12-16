@@ -13,6 +13,7 @@ use encoding_rs::Encoding;
 mod about;
 mod system;
 mod grep;
+mod json;
 mod markdown;
 mod quickopen;
 mod tools;
@@ -2157,6 +2158,9 @@ impl App {
                 if self.active_is_sql() {
                     submenu(ui, "SQL", |ui| self.sql_menu(ui));
                 }
+                if self.active_is_json() {
+                    submenu(ui, "JSON", |ui| self.json_menu(ui));
+                }
                 submenu(ui, "Language", |ui| {
                     use crate::core::highlight::LANGS;
                     ui.set_min_width(200.0);
@@ -3354,6 +3358,7 @@ impl App {
         self.message_window(ctx);
         self.format_bar(ctx);
         self.sql_bar(ctx);
+        self.json_bar(ctx);
         self.banner_panel(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             self.find.show(ctx, &mut t.view, bar_frame(ctx));

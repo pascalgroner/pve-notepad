@@ -53,7 +53,7 @@ impl App {
     }
 
     /// The selected lines, or all lines without a selection; `None` in column mode.
-    fn tool_lines(&mut self) -> Option<(usize, usize, Vec<String>)> {
+    pub(super) fn tool_lines(&mut self) -> Option<(usize, usize, Vec<String>)> {
         let t = self.tabs.get(self.active)?;
         if t.view.column_mode || t.view.editor.column.is_some() {
             self.say("These commands do not work in column mode");
@@ -69,7 +69,7 @@ impl App {
     }
 
     /// Put the result of a command in place of the lines, as one undo step.
-    fn put_lines(&mut self, l1: usize, l2: usize, new: Result<Vec<String>, String>) {
+    pub(super) fn put_lines(&mut self, l1: usize, l2: usize, new: Result<Vec<String>, String>) {
         let new = match new {
             Ok(n) => n,
             Err(why) => return self.say(why),

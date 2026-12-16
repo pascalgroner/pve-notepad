@@ -8,6 +8,7 @@ pub mod fold;
 pub mod follow;
 pub mod grep;
 pub mod highlight;
+pub mod jsontools;
 pub mod logfmt;
 pub mod mdlint;
 pub mod mdrender;
