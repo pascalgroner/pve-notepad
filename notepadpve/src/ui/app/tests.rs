@@ -1451,6 +1451,82 @@ fn edt16_json_tools_change_the_text_or_point_at_the_error() {
 }
 
 #[test]
+fn edt16_json_errors_are_marked_while_typing() {
+    let mut h = Harness::with_files(&[("a.json", b"{}")]);
+    h.screen();
+    assert!(h.app.tabs[0].view.diagnostics.is_empty());
+    h.app.tabs[0].view.editor.move_to(1, false);
+    h.app.tabs[0].view.editor.insert("x");
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(h.screen().contains("Line 1, column 2: not a JSON value"));
+    assert_eq!(h.app.tabs[0].view.diagnostics.len(), 1);
+    assert_eq!(h.app.tabs[0].view.diag_note, "not a JSON value");
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.screen();
+    assert!(h.app.tabs[0].view.diagnostics.is_empty());
+}
+
+#[test]
+fn edt17_encode_and_convert_work_on_any_file() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.html", b"<p a=\"1\">x</p>")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::HtmlToString, &ctx);
+    assert_eq!(h.text(), "\"<p a=\\\"1\\\">x<\\/p>\"");
+    h.app.json_action(Json::StringToText, &ctx);
+    assert_eq!(h.text(), "<p a=\"1\">x</p>");
+    h.app.tabs[0].view.editor.select_range(9, 10);
+    h.app.json_action(Json::Base64Encode, &ctx);
+    assert_eq!(h.text(), "<p a=\"1\">eA==</p>", "only the selection changes");
+    h.app.tabs[0].view.editor.select_range(9, 13);
+    h.app.json_action(Json::Base64Decode, &ctx);
+    assert_eq!(h.text(), "<p a=\"1\">x</p>");
+    h.app.json_action(Json::Base64Decode, &ctx);
+    assert_eq!(h.message(), "This is not Base64");
+}
+
+#[test]
+fn edt16_csv_query_and_compare_open_new_tabs() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("b.json", b"[{\"n\":2,\"id\":1}]"), ("a.json", b"[{\"id\":1,\"n\":1}]")]);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.name(), "a.json");
+    h.app.json_action(Json::ToCsv, &ctx);
+    assert_eq!(h.text(), "id,n\n1,1");
+    h.app.json_action(Json::FromCsv, &ctx);
+    assert!(h.text().contains("\"id\": 1"), "{}", h.text());
+    let a = (0..h.app.tabs.len()).find(|&i| h.app.tabs[i].name() == "a.json").unwrap();
+    h.app.activate(a);
+    h.app.json_action(Json::Compare, &ctx);
+    assert!(h.screen().contains("Compare this document with:"));
+    let b = h.app.tabs.iter().find(|t| t.name() == "b.json").unwrap().id;
+    h.app.dialog = None;
+    h.app.compare_with(b);
+    assert!(h.text().contains("~ $[0].n: 1 -> 2"), "{}", h.text());
+    h.app.activate(a);
+    h.app.json_action(Json::Query, &ctx);
+    h.screen();
+    h.type_text("[0].n");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.tabs[h.app.active].name() != "a.json" && h.message() == "1 match", "{}", h.message());
+}
+
+#[test]
+fn edt16_outline_shows_the_tree() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.json", b"{\"caf\xc3\xa9\":[10,{\"deep\":true}]}")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::Outline, &ctx);
+    let s = h.screen();
+    assert!(s.contains("Outline") && s.contains("caf\u{e9}: [ 2 ]") && s.contains("deep: true"), "{s}");
+    h.app.json_action(Json::Outline, &ctx);
+    assert!(!h.screen().contains("deep: true"));
+}
+
+#[test]
 fn edt14_insert_rows_asks_for_the_delimiter() {
     use super::tools::Sql;
     let mut h = Harness::with_files(&[("q.sql", b"Abc,cde\nXyz,g4d")]);

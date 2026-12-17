@@ -68,12 +68,12 @@ Xyz        'Xyz'           3        3
 - [x] JSON-1 Format, minify, sort names, validate, path, string escaping, comments, JSON Lines (EDT-16)
 
 ### JSON proposals
-- [ ] JSON-2 Errors marked while typing, with the reason on hover
-- [ ] JSON-3 Outline tree of the document; click goes to the value
-- [ ] JSON-4 Array of objects to CSV and back
+- [x] JSON-2 Errors marked while typing, with the reason on hover
+- [x] JSON-3 Outline tree of the document; click goes to the value
+- [x] JSON-4 Array of objects to CSV and back
 - [ ] JSON-5 Rows of an array as SQL `INSERT` or `IN` values
-- [ ] JSON-6 Query by path, result in a new tab
-- [ ] JSON-7 Decode the value at the cursor: Base64, JWT, Unix time
-- [ ] JSON-8 Compare two documents regardless of order and layout
+- [x] JSON-6 Query by path, result in a new tab
+- [ ] JSON-7 Decode the value at the cursor: JWT, Unix time (Base64 is done, EDT-17)
+- [x] JSON-8 Compare two documents regardless of order and layout
 - [ ] JSON-9 `.jsonl` files as JSON Lines
 - [ ] JSON-10 Validate against a JSON Schema

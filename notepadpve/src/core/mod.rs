@@ -1,3 +1,4 @@
+pub mod base64;
 pub mod document;
 pub mod editor;
 pub mod encoding;

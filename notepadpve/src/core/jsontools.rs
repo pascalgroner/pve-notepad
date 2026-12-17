@@ -1,6 +1,9 @@
 //! JSON tools: format, minify, sort keys, validate, path at a position, string escaping, comments and
 //! JSON Lines. Values are copied from the source as written, so number digits, escapes, duplicate
-//! names and the order of names stay as they were (sorting aside).
+//! names and the order of names stay as they were (sorting aside). Also: the check behind the marks
+//! shown while typing, CSV, outline, query by path and comparing two documents.
+
+use std::collections::HashMap;
 
 /// Deeper nesting is refused instead of overflowing the stack.
 const MAX_DEPTH: usize = 512;
@@ -147,6 +150,8 @@ struct Parser<'a> {
     list: &'a [Token],
     next: usize,
     len: usize,
+    /// Allow a comma before the closing sign (JSONC).
+    trailing: bool,
 }
 
 impl Parser<'_> {
@@ -167,6 +172,10 @@ impl Parser<'_> {
         match t.kind {
             Kind::Punct(c) if c == close => Ok(false),
             Kind::Punct(b',') => match self.peek() {
+                Some(n) if n.kind == Kind::Punct(close) && self.trailing => {
+                    self.next += 1;
+                    Ok(false)
+                }
                 Some(n) if n.kind == Kind::Punct(close) => Err(Error { at: t.start, what: "comma before the end" }),
                 _ => Ok(true),
             },
@@ -220,11 +229,16 @@ impl Parser<'_> {
 
 /// Parse strict JSON.
 pub fn parse(text: &str) -> Result<Value, Error> {
+    parse_as(text, false)
+}
+
+/// Parse JSON, or with `jsonc` also comments and commas before a closing sign.
+fn parse_as(text: &str, jsonc: bool) -> Result<Value, Error> {
     let t = tokens(text)?;
-    if let Some(&(at, _)) = t.comments.first() {
+    if let Some(&(at, _)) = t.comments.first().filter(|_| !jsonc) {
         return Err(Error { at, what: "JSON has no comments (use Remove Comments)" });
     }
-    let mut p = Parser { list: &t.list, next: 0, len: text.len() };
+    let mut p = Parser { list: &t.list, next: 0, len: text.len(), trailing: jsonc };
     let v = p.value(0)?;
     match p.peek() {
         Some(extra) => Err(Error { at: extra.start, what: "more text after the value" }),
@@ -388,7 +402,7 @@ pub fn array_to_lines(text: &str) -> Result<String, Error> {
 /// The path to the value at byte offset `at`, like `$.items[2].name`.
 pub fn path_at(text: &str, at: usize) -> Result<String, Error> {
     let t = tokens(text)?;
-    let mut p = Parser { list: &t.list, next: 0, len: text.len() };
+    let mut p = Parser { list: &t.list, next: 0, len: text.len(), trailing: false };
     let mut v = &p.value(0)?;
     let mut path = String::from("$");
     loop {
@@ -412,6 +426,431 @@ pub fn path_at(text: &str, at: usize) -> Result<String, Error> {
             Value::Scalar(..) => return Ok(path),
         }
     }
+}
+
+/// Which rules a file follows while it is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flavor {
+    Json,
+    /// Comments and trailing commas are fine.
+    Jsonc,
+    /// One value per line.
+    Lines,
+}
+
+/// The first place where the text is not what its flavor asks for. Empty text is fine.
+pub fn check(text: &str, flavor: Flavor) -> Option<Error> {
+    if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        return None;
+    }
+    if flavor != Flavor::Lines {
+        return parse_as(text, flavor == Flavor::Jsonc).err();
+    }
+    let mut at = 0;
+    for line in text.split('\n') {
+        if !line.trim().is_empty() {
+            if let Err(e) = parse(line) {
+                return Some(Error { at: at + e.at, ..e });
+            }
+        }
+        at += line.len() + 1;
+    }
+    None
+}
+
+/// The text as a JSON string that may also stand inside an HTML `<script>` element.
+pub fn html_to_string(text: &str) -> String {
+    escape(text).replace("</", "<\\/")
+}
+
+fn compact(v: &Value, src: &str) -> String {
+    let mut out = String::new();
+    write(v, src, None, false, &mut out);
+    out
+}
+
+/// Would this bare CSV field be read back as something else than a string?
+fn looks_typed(s: &str) -> bool {
+    matches!(s, "true" | "false" | "null") || is_number(s)
+}
+
+fn is_structure(s: &str) -> bool {
+    s.starts_with(['{', '[']) && parse(s).is_ok()
+}
+
+/// An array of objects as CSV: one column per name (in order of first appearance). Strings that
+/// would read back as a number, boolean, null or structure are quoted; null and missing are empty.
+pub fn array_to_csv(text: &str) -> Result<String, Error> {
+    let v = parse(text)?;
+    let Value::Array(_, _, items) = &v else {
+        return Err(Error { at: v.span().0, what: "CSV needs an array of objects" });
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut known: HashMap<String, usize> = HashMap::new();
+    let mut rows: Vec<Vec<(usize, String)>> = Vec::new();
+    for item in items {
+        let Value::Object(_, _, fields) = item else {
+            return Err(Error { at: item.span().0, what: "CSV needs an array of objects" });
+        };
+        let mut row = Vec::new();
+        for ((a, b), value) in fields {
+            let name = unquoted(&text[*a..*b]);
+            let col = *known.entry(name.clone()).or_insert_with(|| {
+                names.push(name);
+                names.len() - 1
+            });
+            let raw = &text[value.span().0..value.span().1];
+            let cell = match value {
+                Value::Scalar(..) if raw == "null" => String::new(),
+                Value::Scalar(..) if raw.starts_with('"') => {
+                    let s = unquoted(raw);
+                    let quote = s.is_empty() || looks_typed(&s) || s.contains([',', '"', '\n', '\r']) || s.trim() != s;
+                    if quote { csv_quoted(&s) } else { s }
+                }
+                Value::Scalar(..) => raw.to_owned(),
+                _ => csv_quoted_if_needed(&compact(value, text)),
+            };
+            row.push((col, cell));
+        }
+        rows.push(row);
+    }
+    if names.is_empty() {
+        return Err(Error { at: 0, what: "there are no names to make columns of" });
+    }
+    let mut out = names.iter().map(|n| csv_quoted_if_needed(n)).collect::<Vec<_>>().join(",");
+    for row in rows {
+        let mut cells = vec![""; names.len()];
+        for (col, cell) in &row {
+            cells[*col] = cell;
+        }
+        out.push('\n');
+        out.push_str(&cells.join(","));
+    }
+    Ok(out)
+}
+
+fn csv_quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn csv_quoted_if_needed(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) || s.trim() != s { csv_quoted(s) } else { s.to_owned() }
+}
+
+/// Fields of a CSV text: (content, was quoted), record by record.
+fn csv_records(text: &str, delim: char) -> Result<Vec<Vec<(String, bool)>>, Error> {
+    let (mut records, mut record, mut field) = (Vec::new(), Vec::new(), String::new());
+    let (mut quoted, mut inside, mut opened) = (false, false, 0);
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if inside {
+            match c {
+                '"' if chars.peek().is_some_and(|&(_, n)| n == '"') => {
+                    field.push('"');
+                    chars.next();
+                }
+                '"' => inside = false,
+                _ => field.push(c),
+            }
+        } else if c == '"' && field.is_empty() && !quoted {
+            (quoted, inside, opened) = (true, true, i);
+        } else if c == delim {
+            record.push((std::mem::take(&mut field), std::mem::take(&mut quoted)));
+        } else if c == '\n' || (c == '\r' && chars.peek().is_some_and(|&(_, n)| n == '\n')) {
+            if c == '\r' {
+                chars.next();
+            }
+            if !record.is_empty() || !field.is_empty() || quoted {
+                record.push((std::mem::take(&mut field), std::mem::take(&mut quoted)));
+                records.push(std::mem::take(&mut record));
+            }
+        } else {
+            field.push(c);
+        }
+    }
+    if inside {
+        return Err(Error { at: opened, what: "the quoted field is not closed" });
+    }
+    if !record.is_empty() || !field.is_empty() || quoted {
+        record.push((field, quoted));
+        records.push(record);
+    }
+    Ok(records)
+}
+
+/// CSV with a header line (comma, semicolon or tab) to a formatted array of objects. Bare numbers,
+/// `true`, `false` and `null` keep their type, as do objects and arrays; empty bare fields are null.
+pub fn csv_to_array(text: &str) -> Result<String, Error> {
+    let text = text.trim_start_matches('\u{feff}');
+    let head = text.lines().next().unwrap_or("");
+    let delim = [',', ';', '\t'].into_iter().rev().max_by_key(|&d| head.matches(d).count()).unwrap_or(',');
+    let mut records = csv_records(text, delim)?.into_iter();
+    let names: Vec<String> = records.next().ok_or(Error { at: 0, what: "there is no header line" })?.into_iter().map(|(n, _)| escape(&n)).collect();
+    let mut items = Vec::new();
+    for record in records {
+        if record.len() > names.len() {
+            return Err(Error { at: 0, what: "a row has more fields than the header" });
+        }
+        let fields: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let value = match record.get(i) {
+                    // A structure needs quotes in CSV, so it counts quoted or not.
+                    Some((s, _)) if is_structure(s) => s.clone(),
+                    Some((s, false)) if looks_typed(s) => s.clone(),
+                    Some((s, false)) if s.is_empty() => "null".to_owned(),
+                    Some((s, _)) => escape(s),
+                    None => "null".to_owned(),
+                };
+                format!("{name}:{value}")
+            })
+            .collect();
+        items.push(format!("{{{}}}", fields.join(",")));
+    }
+    format(&format!("[{}]", items.join(",")))
+}
+
+/// One line of the outline tree, in document order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub depth: usize,
+    /// Name or `[index]`; `$` for the whole document.
+    pub label: String,
+    /// The value, or the size of an object or array.
+    pub preview: String,
+    /// Byte offset where the entry starts.
+    pub at: usize,
+    pub has_children: bool,
+}
+
+/// More entries than this are left out of the outline.
+pub const OUTLINE_LIMIT: usize = 20_000;
+
+fn outline_of(v: &Value, src: &str, label: String, at: usize, depth: usize, out: &mut Vec<Node>) {
+    if out.len() >= OUTLINE_LIMIT {
+        return;
+    }
+    let (preview, has_children) = match v {
+        Value::Scalar(a, b) => {
+            let raw = &src[*a..*b];
+            (if raw.chars().count() > 60 { format!("{}…", raw.chars().take(60).collect::<String>()) } else { raw.to_owned() }, false)
+        }
+        Value::Array(_, _, items) => (format!("[ {} ]", items.len()), !items.is_empty()),
+        Value::Object(_, _, items) => (format!("{{ {} }}", items.len()), !items.is_empty()),
+    };
+    out.push(Node { depth, label, preview, at, has_children });
+    match v {
+        Value::Array(_, _, items) => items.iter().enumerate().for_each(|(i, item)| outline_of(item, src, format!("[{i}]"), item.span().0, depth + 1, out)),
+        Value::Object(_, _, items) => items.iter().for_each(|((a, b), item)| outline_of(item, src, unquoted(&src[*a..*b]), *a, depth + 1, out)),
+        Value::Scalar(..) => {}
+    }
+}
+
+/// The document as a flat tree.
+pub fn outline(text: &str) -> Result<Vec<Node>, Error> {
+    let v = parse_as(text, true)?;
+    let mut out = Vec::new();
+    outline_of(&v, text, "$".into(), v.span().0, 0, &mut out);
+    Ok(out)
+}
+
+enum Step {
+    Name(String),
+    Index(i64),
+    All,
+    /// `..name`: the name at any depth (`..*`: everything).
+    Deep(Option<String>),
+}
+
+fn steps(path: &str) -> Option<Vec<Step>> {
+    let mut rest = path.trim();
+    rest = rest.strip_prefix('$').unwrap_or(rest);
+    // A path may start with a bare name.
+    let owned;
+    if !rest.is_empty() && !rest.starts_with(['.', '[']) {
+        owned = format!(".{rest}");
+        rest = &owned;
+    }
+    let name_end = |s: &str| s.find(['.', '[']).unwrap_or(s.len());
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("..") {
+            let end = name_end(r);
+            let name = &r[..end];
+            if name.is_empty() {
+                return None;
+            }
+            out.push(Step::Deep((name != "*").then(|| name.to_owned())));
+            rest = &r[end..];
+        } else if let Some(r) = rest.strip_prefix('.') {
+            let end = name_end(r);
+            match &r[..end] {
+                "" => return None,
+                "*" => out.push(Step::All),
+                name => out.push(Step::Name(name.to_owned())),
+            }
+            rest = &r[end..];
+        } else {
+            let r = rest.strip_prefix('[')?;
+            if let Some(q) = r.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+                let end = r[1..].find(&format!("{q}]"))?;
+                out.push(Step::Name(r[1..=end].to_owned()));
+                rest = &r[end + 3..];
+            } else {
+                let end = r.find(']')?;
+                match r[..end].trim() {
+                    "*" => out.push(Step::All),
+                    n => out.push(Step::Index(n.parse().ok()?)),
+                }
+                rest = &r[end + 1..];
+            }
+        }
+    }
+    Some(out)
+}
+
+fn children(v: &Value) -> Vec<&Value> {
+    match v {
+        Value::Array(_, _, items) => items.iter().collect(),
+        Value::Object(_, _, items) => items.iter().map(|(_, v)| v).collect(),
+        Value::Scalar(..) => Vec::new(),
+    }
+}
+
+fn deep<'a>(v: &'a Value, src: &str, name: Option<&str>, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(_, _, items) => {
+            for ((a, b), item) in items {
+                if name.is_none_or(|n| unquoted(&src[*a..*b]) == n) {
+                    out.push(item);
+                }
+                deep(item, src, name, out);
+            }
+        }
+        Value::Array(_, _, items) => {
+            for item in items {
+                if name.is_none() {
+                    out.push(item);
+                }
+                deep(item, src, name, out);
+            }
+        }
+        Value::Scalar(..) => {}
+    }
+}
+
+/// The values a path selects: `$.items[0].name`, `items[*].id`, `..price`, `["x y"]`. A path to one
+/// place gives that value; a path with `*` or `..` gives an array of the matches. The second part
+/// of the answer is the number of matches.
+pub fn query(text: &str, path: &str) -> Result<(String, usize), Error> {
+    let root = parse_as(text, true)?;
+    let steps = steps(path).ok_or(Error { at: 0, what: "this path cannot be read (examples: $.items[0].name, items[*].id, ..price)" })?;
+    let many = steps.iter().any(|s| matches!(s, Step::All | Step::Deep(_)));
+    let mut found: Vec<&Value> = vec![&root];
+    for step in &steps {
+        let mut next = Vec::new();
+        for v in found {
+            match (step, v) {
+                (Step::Name(n), Value::Object(_, _, items)) => next.extend(items.iter().rev().find(|((a, b), _)| unquoted(&text[*a..*b]) == *n).map(|(_, v)| v)),
+                (Step::Index(i), Value::Array(_, _, items)) => {
+                    let i = if *i < 0 { items.len() as i64 + i } else { *i };
+                    next.extend(usize::try_from(i).ok().and_then(|i| items.get(i)));
+                }
+                (Step::All, v) => next.extend(children(v)),
+                (Step::Deep(n), v) => deep(v, text, n.as_deref(), &mut next),
+                _ => {}
+            }
+        }
+        found = next;
+    }
+    let count = found.len();
+    let mut out = String::new();
+    if many {
+        let list = found.iter().map(|v| compact(v, text)).collect::<Vec<_>>().join(",");
+        out = format(&format!("[{list}]"))?;
+    } else if let Some(v) = found.first() {
+        write(v, text, Some(0), false, &mut out);
+    }
+    Ok((out, count))
+}
+
+/// One difference between two documents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Removed(String, String),
+    Added(String, String),
+    Changed(String, String, String),
+}
+
+fn child_path(path: &str, name: &str) -> String {
+    let plain = name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if plain { format!("{path}.{name}") } else { format!("{path}[{}]", escape(name)) }
+}
+
+fn same_scalar(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.starts_with('"') || b.starts_with('"') {
+        return a.starts_with('"') && b.starts_with('"') && unquoted(a) == unquoted(b);
+    }
+    // 1, 1.0 and 1e0 are one value; long integers are compared digit by digit (above).
+    let whole = |s: &str| !s.contains(['.', 'e', 'E']);
+    !(whole(a) && whole(b)) && matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
+}
+
+fn diff(a: &Value, sa: &str, b: &Value, sb: &str, path: &str, out: &mut Vec<Change>) {
+    let shown = |v: &Value, s: &str| {
+        let text = compact(v, s);
+        if text.chars().count() > 120 { format!("{}…", text.chars().take(120).collect::<String>()) } else { text }
+    };
+    match (a, b) {
+        (Value::Object(_, _, x), Value::Object(_, _, y)) => {
+            // A name used twice counts with its last value, as most readers do.
+            let map = |items: &'_ [((usize, usize), Value)], s: &str| items.iter().enumerate().map(|(i, ((p, q), _))| (unquoted(&s[*p..*q]), i)).collect::<HashMap<_, _>>();
+            let (mx, my) = (map(x, sa), map(y, sb));
+            for (i, ((p, q), v)) in x.iter().enumerate() {
+                let name = unquoted(&sa[*p..*q]);
+                if mx.get(&name) != Some(&i) {
+                    continue;
+                }
+                match my.get(&name) {
+                    Some(&j) => diff(v, sa, &y[j].1, sb, &child_path(path, &name), out),
+                    None => out.push(Change::Removed(child_path(path, &name), shown(v, sa))),
+                }
+            }
+            for (j, ((p, q), v)) in y.iter().enumerate() {
+                let name = unquoted(&sb[*p..*q]);
+                if my.get(&name) == Some(&j) && !mx.contains_key(&name) {
+                    out.push(Change::Added(child_path(path, &name), shown(v, sb)));
+                }
+            }
+        }
+        (Value::Array(_, _, x), Value::Array(_, _, y)) => {
+            for i in 0..x.len().max(y.len()) {
+                let p = format!("{path}[{i}]");
+                match (x.get(i), y.get(i)) {
+                    (Some(v), Some(w)) => diff(v, sa, w, sb, &p, out),
+                    (Some(v), None) => out.push(Change::Removed(p, shown(v, sa))),
+                    (None, Some(w)) => out.push(Change::Added(p, shown(w, sb))),
+                    (None, None) => {}
+                }
+            }
+        }
+        (Value::Scalar(p, q), Value::Scalar(r, t)) if same_scalar(&sa[*p..*q], &sb[*r..*t]) => {}
+        _ => out.push(Change::Changed(path.to_owned(), shown(a, sa), shown(b, sb))),
+    }
+}
+
+/// What differs from the first to the second document. Layout and the order of names do not count;
+/// the order of array items does. The `bool` of an error: it is in the second document.
+pub fn compare(a: &str, b: &str) -> Result<Vec<Change>, (bool, Error)> {
+    let x = parse_as(a, true).map_err(|e| (false, e))?;
+    let y = parse_as(b, true).map_err(|e| (true, e))?;
+    let mut out = Vec::new();
+    diff(&x, a, &y, b, "$", &mut out);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -467,6 +906,61 @@ mod tests {
         assert_eq!(array_to_lines(&arr).unwrap(), "{\"a\":1}\n[2]");
         assert!(array_to_lines("{}").is_err());
         assert_eq!(lines_to_array("1\n{\n").unwrap_err().line_col("1\n{\n").0, 2);
+    }
+
+    #[test]
+    fn check_follows_the_flavor() {
+        assert!(check("  \n", Flavor::Json).is_none());
+        assert!(check("// c\n[1,]", Flavor::Jsonc).is_none());
+        assert_eq!(check("[1,]", Flavor::Json).unwrap().at, 2);
+        assert!(check("{}\n\n[1]\n", Flavor::Lines).is_none());
+        assert_eq!(check("{}\n{x}\n", Flavor::Lines).unwrap().at, 4);
+        assert_eq!(html_to_string("<a href=\"x\">\n</a>"), "\"<a href=\\\"x\\\">\\n<\\/a>\"");
+        assert_eq!(unescape(&html_to_string("</p>")).unwrap(), "</p>");
+    }
+
+    #[test]
+    fn csv_and_back_keeps_values_and_types() {
+        let src = r#"[{"id":1,"name":"a,b","s":"007","t":"true","n":null},{"id":2,"name":"x\n\"y\"","o":{"k":[1]},"e":""}]"#;
+        let csv = array_to_csv(src).unwrap();
+        assert!(csv.starts_with("id,name,s,t,n,o,e\n1,\"a,b\",007,\"true\",,,\n"), "{csv}");
+        let back = minify(&csv_to_array(&csv).unwrap()).unwrap();
+        assert_eq!(back, r#"[{"id":1,"name":"a,b","s":"007","t":"true","n":null,"o":null,"e":null},{"id":2,"name":"x\n\"y\"","s":null,"t":null,"n":null,"o":{"k":[1]},"e":""}]"#);
+        assert_eq!(minify(&csv_to_array("a;b\r\n1;x\r\n\r\n").unwrap()).unwrap(), r#"[{"a":1,"b":"x"}]"#);
+        assert!(array_to_csv("[1]").is_err());
+        assert!(csv_to_array("a\n\"x").is_err());
+        assert!(csv_to_array("a\n1,2").is_err());
+    }
+
+    #[test]
+    fn query_and_outline() {
+        let t = r#"{"items":[{"id":1,"p":{"price":2}},{"id":3,"price":4}],"x y":true}"#;
+        let q = |p: &str| query(t, p).map(|(s, n)| (minify(&s).unwrap_or_default(), n)).unwrap();
+        assert_eq!(q("$.items[0].id"), ("1".into(), 1));
+        assert_eq!(q("items[*].id"), ("[1,3]".into(), 2));
+        assert_eq!(q("..price"), ("[2,4]".into(), 2));
+        assert_eq!(q("items[-1].price"), ("4".into(), 1));
+        assert_eq!(q("$[\"x y\"]"), ("true".into(), 1));
+        assert_eq!(query(t, "$.none").unwrap(), (String::new(), 0));
+        assert!(query(t, "items[").is_err() && query(t, "a..").is_err());
+        let o = outline(t).unwrap();
+        assert_eq!((o[0].label.as_str(), o[0].preview.as_str()), ("$", "{ 2 }"));
+        assert_eq!((o[1].label.as_str(), o[1].depth, o[1].at), ("items", 1, 1));
+        assert_eq!(o.last().unwrap().preview, "true");
+    }
+
+    #[test]
+    fn compare_ignores_order_and_layout() {
+        assert_eq!(compare("{\"a\":1.0,\"b\":\"\\u0041\"}", "{\n \"b\": \"A\", \"a\": 1 }").unwrap(), vec![]);
+        let c = compare("{\"a\":[1,2],\"g\":1,\"n\":12345678901234567890}", "{\"a\":[1,3,4],\"h\":{},\"n\":12345678901234567891}").unwrap();
+        assert_eq!(c, vec![
+            Change::Changed("$.a[1]".into(), "2".into(), "3".into()),
+            Change::Added("$.a[2]".into(), "4".into()),
+            Change::Removed("$.g".into(), "1".into()),
+            Change::Changed("$.n".into(), "12345678901234567890".into(), "12345678901234567891".into()),
+            Change::Added("$.h".into(), "{}".into()),
+        ]);
+        assert!(compare("{}", "{").unwrap_err().0);
     }
 
     #[test]

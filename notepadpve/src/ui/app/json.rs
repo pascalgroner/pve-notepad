@@ -1,8 +1,9 @@
 //! JSON tools: one table drives the JSON menu, the action bar and the command palette, shown for
-//! JSON tabs (see `crate::core::jsontools`).
+//! JSON tabs (see `crate::core::jsontools`). A second table holds the encoding and converting
+//! commands, which work on any file.
 
 use super::*;
-use crate::core::jsontools;
+use crate::core::{base64, jsontools};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Json {
@@ -16,6 +17,16 @@ pub enum Json {
     StripComments,
     LinesToArray,
     ArrayToLines,
+    ToCsv,
+    Query,
+    Outline,
+    Compare,
+    // Any file.
+    FromCsv,
+    Base64Encode,
+    Base64Decode,
+    HtmlToString,
+    StringToText,
 }
 
 /// Command, menu label, action bar text.
@@ -30,10 +41,23 @@ pub const JSON_COMMANDS: &[(Json, &str, &str)] = &[
     (Json::StripComments, "Remove Comments and Trailing Commas", "Uncomment"),
     (Json::LinesToArray, "JSON Lines to Array", "Array"),
     (Json::ArrayToLines, "Array to JSON Lines", "Lines"),
+    (Json::ToCsv, "Array of Objects to CSV (New Tab)", "CSV"),
+    (Json::Outline, "Outline Tree", "Tree"),
+    (Json::Query, "Query by Path\u{2026}", "Query"),
+    (Json::Compare, "Compare with Another Tab\u{2026}", "Compare"),
+];
+
+/// Commands for any file: they work on the selection, else on the whole document.
+pub const CONVERT_COMMANDS: &[(Json, &str)] = &[
+    (Json::Base64Encode, "Base64 Encode"),
+    (Json::Base64Decode, "Base64 Decode"),
+    (Json::HtmlToString, "HTML or Text to JSON String"),
+    (Json::StringToText, "JSON String to HTML or Text"),
+    (Json::FromCsv, "CSV to JSON Array (New Tab)"),
 ];
 
 fn starts_group(c: Json) -> bool {
-    matches!(c, Json::Validate | Json::Escape | Json::StripComments)
+    matches!(c, Json::Validate | Json::Escape | Json::StripComments | Json::ToCsv)
 }
 
 impl App {
@@ -43,12 +67,23 @@ impl App {
 
     pub(super) fn json_action(&mut self, cmd: Json, ctx: &egui::Context) {
         ctx.request_repaint();
-        if cmd == Json::CopyPath {
-            return self.copy_json_path(ctx);
+        match cmd {
+            Json::CopyPath => return self.copy_json_path(ctx),
+            Json::Outline => return self.toggle_json_outline(),
+            Json::Query => {
+                self.dialog = Some(Dialog::JsonQuery { path: "$".into(), error: None, fresh: true });
+                return;
+            }
+            Json::Compare => return self.start_json_compare(),
+            Json::ToCsv | Json::FromCsv => return self.csv_action(cmd),
+            _ => {}
         }
         let edits = cmd != Json::Validate;
         if edits && self.preview_mode(ctx) == "preview" {
             return self.say(crate::ui::keys("Switch to the source to edit (Ctrl+Shift+U)"));
+        }
+        if matches!(cmd, Json::Base64Encode | Json::Base64Decode | Json::HtmlToString | Json::StringToText) {
+            return self.convert_action(cmd);
         }
         let selected = self.tabs.get(self.active).is_some_and(|t| !t.view.editor.sel.is_empty());
         let Some((l1, l2, lines)) = self.tool_lines() else { return };
@@ -72,7 +107,7 @@ impl App {
             Json::StripComments => jsontools::strip_comments(body),
             Json::LinesToArray => jsontools::lines_to_array(body),
             Json::ArrayToLines => jsontools::array_to_lines(body),
-            Json::CopyPath => return,
+            _ => return,
         };
         match result {
             Ok(_) if cmd == Json::Validate => self.say("Valid JSON"),
@@ -92,6 +127,84 @@ impl App {
                 }
                 self.say(format!("Line {}, column {col}: {}", l1 + line, e.what));
             }
+        }
+    }
+
+    /// The selected text, else the whole document; `None` in column mode.
+    fn selection_or_all(&mut self) -> Option<String> {
+        let t = self.tabs.get(self.active)?;
+        if t.view.column_mode || t.view.editor.column.is_some() {
+            self.say("These commands do not work in column mode");
+            return None;
+        }
+        let e = &t.view.editor;
+        Some(if e.sel.is_empty() { e.text() } else { e.selected_text() })
+    }
+
+    /// Replace the selection (or everything) with its encoded or decoded form, as one undo step.
+    fn convert_action(&mut self, cmd: Json) {
+        let Some(text) = self.selection_or_all() else { return };
+        let new = match cmd {
+            Json::Base64Encode => Ok(base64::encode(text.as_bytes())),
+            Json::Base64Decode => base64::decode(&text).ok_or("This is not Base64").and_then(|b| String::from_utf8(b).map_err(|_| "The decoded data is not text")),
+            Json::HtmlToString => Ok(jsontools::html_to_string(&text.replace("\r\n", "\n"))),
+            _ => jsontools::unescape(&text).map_err(|e| e.what),
+        };
+        let new = match new {
+            Ok(n) if n == text => return self.say("Nothing to change here"),
+            Ok(n) => n,
+            Err(why) => return self.say(why),
+        };
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            let e = &mut t.view.editor;
+            if e.sel.is_empty() {
+                e.select_range(0, e.len());
+            }
+            e.insert(&new);
+            t.view.follow_caret = true;
+            t.view.want_focus = true;
+        }
+    }
+
+    /// Show a result in a new tab of the given language; the source stays as it is.
+    pub(super) fn open_result(&mut self, text: &str, language: &str) {
+        let Some(eol) = self.tabs.get(self.active).map(|t| t.view.editor.doc.meta.eol) else { return };
+        let language = crate::core::highlight::LANGS.iter().position(|l| l.name == language);
+        self.new_untitled();
+        let t = &mut self.tabs[self.active];
+        t.view.editor.doc.meta.eol = eol;
+        t.view.editor.insert(&text.replace('\n', eol.as_str()));
+        t.view.editor.move_to(0, false);
+        t.view.lang_manual = language.is_some();
+        t.view.syntax.set_language(language);
+    }
+
+    fn csv_action(&mut self, cmd: Json) {
+        let Some(text) = self.selection_or_all() else { return };
+        let (result, language) = match cmd {
+            Json::ToCsv => (jsontools::array_to_csv(text.trim().trim_end_matches(',')), ""),
+            _ => (jsontools::csv_to_array(&text), "JSON"),
+        };
+        match result {
+            Ok(new) => self.open_result(&new, language),
+            Err(e) if cmd == Json::ToCsv => self.say(format!("{} (select the array, or use a document that is one)", e.what)),
+            Err(e) => self.say(format!("This is not CSV: {}", e.what)),
+        }
+    }
+
+    pub(super) fn convert_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(260.0);
+        let mut chosen = None;
+        for (cmd, label) in CONVERT_COMMANDS {
+            if ui.button(*label).clicked() {
+                chosen = Some(*cmd);
+            }
+        }
+        ui.label(egui::RichText::new("Selection, or everything if nothing is selected").weak().small());
+        if let Some(cmd) = chosen {
+            ui.close_menu();
+            let ctx = ui.ctx().clone();
+            self.json_action(cmd, &ctx);
         }
     }
 
@@ -136,6 +249,8 @@ impl App {
             return;
         }
         let mut chosen = None;
+        let error = self.json_error();
+        let mut go = false;
         egui::TopBottomPanel::top("json_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(6.0, 1.0))).show(ctx, |ui| {
             egui::ScrollArea::horizontal().id_salt("json_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -147,9 +262,17 @@ impl App {
                             chosen = Some(*cmd);
                         }
                     }
+                    if let Some((_, message)) = &error {
+                        ui.separator();
+                        let text = egui::RichText::new(message).color(egui::Color32::from_rgb(224, 62, 62));
+                        go = ui.add(egui::Button::new(text).frame(false)).on_hover_text("Go to the error").clicked();
+                    }
                 });
             });
         });
+        if let (true, Some((at, _))) = (go, error) {
+            self.go_to_char(at);
+        }
         if let Some(cmd) = chosen {
             self.json_action(cmd, ctx);
         }

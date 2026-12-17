@@ -61,7 +61,8 @@ window manager, real hardware).
 | EDT-13 | `core::textclean`; app `edt13_*` | B |
 | EDT-14 | `core::sqltools`; app `edt14_*` | B: delimiter dialog |
 | EDT-15 | `core::sqlconvert`; app `edt15_*` | B: run converted scripts on both servers |
-| EDT-16 | `core::jsontools`; app `edt16_*` | G: action bar and menu |
+| EDT-16 | `core::jsontools`; app `edt16_*` | G: action bar, menu, error tooltip, outline panel, query and compare windows |
+| EDT-17 | `core::base64`, `core::jsontools`; app `edt17_*` | G: submenu |
 | SRC-1 | `ui::find_panel`; app `src1_*` | E |
 | SRC-2 | `core::search` | E |
 | SRC-3 | `core::search`, `ui::find_panel`; app `src3_*` | |

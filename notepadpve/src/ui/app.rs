@@ -14,6 +14,7 @@ mod about;
 mod system;
 mod grep;
 mod json;
+mod jsonview;
 mod markdown;
 mod quickopen;
 mod tools;
@@ -116,6 +117,8 @@ struct Tab {
     follow: bool,
     /// Markdown lint result for the text revision it was computed from.
     lint: Option<markdown::LintState>,
+    /// The error marks of a JSON tab.
+    json_check: jsonview::Check,
     follower: Option<Follower>,
     banner: Option<Banner>,
     mru: u64,
@@ -162,6 +165,10 @@ enum Dialog {
     Wrap { text: String, error: Option<String>, fresh: bool },
     /// Delimiter (and table name) asked before lines are split into columns.
     SqlRows { delim: char, table: Option<String>, error: Option<String>, fresh: bool },
+    /// Path typed for a JSON query.
+    JsonQuery { path: String, error: Option<String>, fresh: bool },
+    /// The tab to compare the active JSON document with.
+    JsonCompare { other: u64 },
 }
 
 /// Asks for an image file, starting in the given folder; `None` when cancelled.
@@ -183,6 +190,8 @@ pub struct App {
     /// Not the saved session but a folder of its own: nothing restores it at the next start.
     own_folder: bool,
     dialog: Option<Dialog>,
+    /// The outline tree of the active JSON document, when switched on.
+    json_outline: Option<jsonview::Outline>,
     message: Option<String>,
     /// The message reports a failure: the status bar shows only an error indicator.
     message_error: bool,
@@ -296,6 +305,7 @@ impl Tab {
             missing_shown: false,
             follow: false,
             lint: None,
+            json_check: Default::default(),
             follower: None,
             banner: None,
             mru: 0,
@@ -391,6 +401,7 @@ impl App {
             claim: None,
             own_folder: false,
             dialog: None,
+            json_outline: None,
             message: None,
             message_error: false,
             message_open: false,
@@ -1985,6 +1996,7 @@ impl App {
                         }
                     });
                     submenu(ui, "Clean Up Text", |ui| self.clean_menu(ui));
+                    submenu(ui, "Encode and Convert", |ui| self.convert_menu(ui));
                     ui.separator();
                     if ui.add(mi("Toggle Line Comment", "Ctrl+/")).clicked() {
                         ui.close_menu();
@@ -3078,6 +3090,14 @@ impl App {
                     _ => self.dialog = Some(Dialog::Align { mode }),
                 }
             }
+            Dialog::JsonQuery { path, error, fresh } => {
+                let (path, error, fresh) = (path.clone(), error.clone(), *fresh);
+                self.json_query_dialog(ctx, path, error, fresh);
+            }
+            Dialog::JsonCompare { other } => {
+                let other = *other;
+                self.json_compare_dialog(ctx, other);
+            }
             Dialog::SqlRows { delim, table, error, fresh } => {
                 let (delim, table, error, fresh) = (*delim, table.clone(), error.clone(), *fresh);
                 self.sql_rows_dialog(ctx, delim, table, error, fresh);
@@ -3366,6 +3386,7 @@ impl App {
         self.status_bar(ctx);
         self.problems_panel(ctx);
         self.grep_panel(ctx);
+        self.json_outline_panel(ctx);
 
         let a = self.active.min(self.tabs.len() - 1);
         let mode = self.preview_mode(ctx);
