@@ -5,6 +5,8 @@
 A small, fast text editor for Windows, macOS and Linux. One executable, instant start, huge files, no lost work,
 and first-class Markdown. Free and open source (MIT).
 
+**[Download the latest release](https://github.com/pascalgroner/pve-notepad/releases/latest)** for Windows, macOS or Linux, or see [all releases](https://github.com/pascalgroner/pve-notepad/releases).
+
 > Status: version 0.9.x, the road to 1.0. Latest release: [0.9.68](https://github.com/pascalgroner/pve-notepad/releases/tag/v0.9.68); Find in Files is in the source and comes with the next release. Windows x64 is the most tested platform; macOS and Linux are built by CI and little tried by hand. The 32-bit and ARM builds are untested and may need rework.
 
 ## Why
