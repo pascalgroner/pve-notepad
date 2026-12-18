@@ -66,6 +66,6 @@ The installer and File > About use one update address, `DEFAULT_UPDATE_URL` in `
 
 ## What is not automated
 
-- Signing: Windows executables are not code-signed (SmartScreen may warn); macOS builds are ad-hoc signed only, not notarised.
+- Signing: Windows executables are signed with Azure signing when the repository has the variables `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_PROFILE` and the secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` (a service principal with the signing role). The program is signed before it is packed, the installers after they are built. Without the variables the steps are skipped and the files stay unsigned (SmartScreen may warn). These steps have not run yet: check the input names of the action against its documentation at the first signed run. macOS builds are ad-hoc signed only, not notarised.
   Windows x86/ARM64, Linux x86/ARM64 builds are untested by the maintainer, may need rework, and are marked optional in the workflow.
 - The update check shows the newest version; nothing is downloaded or installed automatically.
