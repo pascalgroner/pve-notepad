@@ -172,7 +172,8 @@ enum Dialog {
     /// Path typed for a JSON query.
     JsonQuery { path: String, error: Option<String>, fresh: bool },
     /// The tab to compare the active JSON document with.
-    JsonCompare { other: u64 },
+    /// Second document to compare with, or (`schema`) the schema to check this document against.
+    JsonCompare { other: u64, schema: bool },
     /// A CSV command asking for its settings.
     Csv(Box<csvview::State>),
 }
@@ -3126,9 +3127,9 @@ impl App {
                 let (path, error, fresh) = (path.clone(), error.clone(), *fresh);
                 self.json_query_dialog(ctx, path, error, fresh);
             }
-            Dialog::JsonCompare { other } => {
-                let other = *other;
-                self.json_compare_dialog(ctx, other);
+            Dialog::JsonCompare { other, schema } => {
+                let (other, schema) = (*other, *schema);
+                self.json_compare_dialog(ctx, other, schema);
             }
             Dialog::SqlRows { delim, table, error, fresh } => {
                 let (delim, table, error, fresh) = (*delim, table.clone(), error.clone(), *fresh);

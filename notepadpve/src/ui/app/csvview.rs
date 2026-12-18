@@ -506,6 +506,20 @@ impl App {
         self.dialog = Some(Dialog::Csv(Box::new(st)));
     }
 
+    /// An array of objects as SQL: the rows become a table first, then the SQL dialog asks the rest.
+    pub(super) fn json_to_sql(&mut self) {
+        let Some(json) = self.selection_or_all() else { return };
+        let f = Format::default();
+        let csv = match csvjson::to_table(&json, &csvjson::ToCsv { flatten: true, arrays: Arrays::Json }, f) {
+            Ok(t) => csvtools::write(&t, f),
+            Err(why) => return self.say(why),
+        };
+        let name = self.tabs.get(self.active).map(Tab::name).unwrap_or_default();
+        let mut st = State::new(Csv::Sql, csv, self.dialect(self.active), name);
+        st.load(&self.settings.csv);
+        self.dialog = Some(Dialog::Csv(Box::new(st)));
+    }
+
     fn selection_or_all_if(&mut self, wanted: bool) -> Option<String> {
         if wanted { self.selection_or_all() } else { None }
     }

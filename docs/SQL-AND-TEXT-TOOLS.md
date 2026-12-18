@@ -74,9 +74,9 @@ Xyz        'Xyz'           3        3
 - [x] JSON-2 Errors marked while typing, with the reason on hover
 - [x] JSON-3 Outline tree of the document; click goes to the value
 - [x] JSON-4 Array of objects to CSV and back
-- [ ] JSON-5 Rows of an array as SQL `INSERT` or `IN` values
+- [x] JSON-5 Rows of an array as SQL `INSERT` or `UPDATE` (the `IN` values come from the SQL tools after a query by path)
 - [x] JSON-6 Query by path, result in a new tab
-- [ ] JSON-7 Decode the value at the cursor: JWT, Unix time (Base64 is done, EDT-17)
+- [x] JSON-7 Decode the value at the cursor: three-part token, Unix time (Base64 is done, EDT-17)
 - [x] JSON-8 Compare two documents regardless of order and layout
-- [ ] JSON-9 `.jsonl` files as JSON Lines
-- [ ] JSON-10 Validate against a JSON Schema
+- [x] JSON-9 `.jsonl` files as JSON Lines
+- [x] JSON-10 Validate against a JSON Schema (own checker for the common keywords)

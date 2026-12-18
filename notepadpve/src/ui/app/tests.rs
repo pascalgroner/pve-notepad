@@ -1451,6 +1451,43 @@ fn edt16_json_tools_change_the_text_or_point_at_the_error() {
 }
 
 #[test]
+fn edt20_json_lines_keep_one_record_per_line() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.jsonl", b"{ \"b\" : 1, \"a\": 2 }\n{\"c\": [1, 2]}\n")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::Format, &ctx);
+    assert_eq!(h.text(), "{\"b\":1,\"a\":2}\n{\"c\":[1,2]}\n");
+    h.app.json_action(Json::SortKeys, &ctx);
+    assert_eq!(h.text(), "{\"a\":2,\"b\":1}\n{\"c\":[1,2]}\n");
+    h.app.json_action(Json::Validate, &ctx);
+    assert_eq!(h.message(), "Valid JSON");
+}
+
+#[test]
+fn edt20_decode_a_time_a_token_and_check_a_schema() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.json", b"{\"exp\": 1715934600}\n")]);
+    let ctx = h.ctx.clone();
+    h.app.tabs[0].view.editor.move_to(12, false);
+    h.app.json_action(Json::Decode, &ctx);
+    assert!(h.message().starts_with("2024-05-17 08:30:00 UTC"), "{}", h.message());
+    // Array of objects to SQL opens the SQL dialog on the rows.
+    let mut h = Harness::with_files(&[("b.json", b"[{\"id\":1,\"name\":\"Ann\"},{\"id\":2,\"name\":\"Bo\"}]")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::ToSql, &ctx);
+    assert!(h.screen().contains("INSERT"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "INSERT INTO table_name (id, name) VALUES\n(1,'Ann'),\n(2,'Bo');");
+    // Schema in another tab.
+    let mut h = Harness::with_files(&[("d.json", b"{\"id\":\"x\"}"), ("s.json", b"{\"required\":[\"id\",\"n\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}")]);
+    h.app.active = 0;
+    h.app.validate_with_schema(h.app.tabs[1].id);
+    assert_eq!(h.app.tabs.len(), 3, "the report opens in a new tab");
+    let report = h.text();
+    assert!(report.contains("$.id: expected integer") && report.contains("the name n is missing"), "{report}");
+}
+
+#[test]
 fn edt16_json_errors_are_marked_while_typing() {
     let mut h = Harness::with_files(&[("a.json", b"{}")]);
     h.screen();

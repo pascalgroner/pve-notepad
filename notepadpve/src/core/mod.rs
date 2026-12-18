@@ -1,5 +1,6 @@
 pub mod base64;
 pub mod csvjson;
+pub mod jsonextra;
 pub mod csvtools;
 pub mod document;
 pub mod editor;
