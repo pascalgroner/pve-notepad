@@ -1415,6 +1415,51 @@ fn app10_menu_bar_and_dialect_follow_the_file_type() {
 }
 
 #[test]
+fn edt22_sql_statement_tools_change_the_text_in_one_step() {
+    use super::tools::Sql;
+    use crate::core::sqlformat::Program;
+    let mut h = Harness::with_files(&[("q.sql", b"select a, [b] from t -- note\nwhere x = 1\n")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::StripComments, &ctx);
+    assert_eq!(h.text(), "select a, [b] from t\nwhere x = 1\n");
+    h.app.sql_action(Sql::Upper, &ctx);
+    assert_eq!(h.text(), "SELECT a, [b] FROM t\nWHERE x = 1\n");
+    h.app.sql_action(Sql::Unquote, &ctx);
+    assert_eq!(h.text(), "SELECT a, b FROM t\nWHERE x = 1\n");
+    h.app.sql_action(Sql::Format, &ctx);
+    assert_eq!(h.text(), "SELECT\n    a,\n    b\nFROM t\nWHERE x = 1\n");
+    h.app.sql_action(Sql::ToProgram(Program::Quoted), &ctx);
+    assert!(h.text().starts_with("\"SELECT \" +\n"), "{}", h.text());
+    h.app.sql_action(Sql::FromProgram, &ctx);
+    assert_eq!(h.text(), "SELECT\n    a,\n    b\nFROM t\nWHERE x = 1\n");
+    let mut h = Harness::with_files(&[("u.sql", b"a;1\nb;2\n")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Union, &ctx);
+    assert_eq!(h.text(), "SELECT 'a', 1 UNION ALL\nSELECT 'b', 2\n");
+}
+
+#[test]
+fn edt23_line_tools_ask_then_change_the_lines_or_open_a_report() {
+    use super::linetools::Line;
+    let mut h = Harness::with_files(&[("a.txt", b"apple\nBanana\napple\ncherry\n")]);
+    let ctx = h.ctx.clone();
+    h.app.line_action(Line::Delete, &ctx);
+    assert!(h.screen().contains("Regular expression"));
+    for c in "APP".chars() {
+        h.frame(vec![egui::Event::Text(c.to_string())]);
+    }
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "Banana\ncherry\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.app.line_action(Line::Count, &ctx);
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.text(), "2\tapple\n1\tBanana\n1\tcherry");
+    h.app.active = 0;
+    h.app.line_action(Line::Unusual, &ctx);
+    assert!(h.message().contains("only printable ASCII"), "{}", h.message());
+}
+
+#[test]
 fn edt14_lists_replace_the_lines_in_one_step() {
     use super::tools::Sql;
     let mut h = Harness::with_files(&[("q.sql", b"Abc\nO'Brien\n")]);

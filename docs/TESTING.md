@@ -64,6 +64,8 @@ window manager, real hardware).
 | EDT-16 | `core::jsontools`; app `edt16_*` | G: action bar, menu, error tooltip, outline panel, query and compare windows |
 | EDT-17 | `core::base64`, `core::jsontools`; app `edt17_*` | G: submenu |
 | EDT-16 (more) | `core::jsonextra`; app `edt20_*` | G: Decode, Schema and JSON Lines commands in a JSON tab |
+| EDT-22 | `core::sqlformat`, `core::sqltools`; app `edt22_*` | G: SQL menu entries on a real script, format of your own statements |
+| EDT-23 | `core::linetools`; app `edt23_*` | G: Manipulation > Split, Filter and Count Lines |
 | EDT-21 | `core::xmltools`; app `edt21_*` | G: XML menu and bar, error underline in an XML file |
 | EDT-18 | `core::csvtools`, `core::csvjson`, `core::xlsx`, `ui::app::csvview`; app `edt18_*` | G: CSV menu and bar, dialogs, Excel file opens in a spreadsheet program |
 | SRC-1 | `ui::find_panel`; app `src1_*` | E |

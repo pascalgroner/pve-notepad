@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::core::sqlconvert;
+use crate::core::sqlformat::{self, Program};
 use crate::core::sqltools::{self, Dialect, Quoting};
 use crate::core::textclean::{self, Clean};
 
@@ -15,7 +16,17 @@ pub enum Sql {
     Plain,
     Rows,
     Insert,
+    Union,
     Convert,
+    Format,
+    Upper,
+    Lower,
+    Unquote,
+    QuoteDialect,
+    QuoteAll,
+    StripComments,
+    ToProgram(Program),
+    FromProgram,
 }
 
 /// Command, menu label, action bar text.
@@ -27,8 +38,25 @@ pub const SQL_COMMANDS: &[(Sql, &str, &str)] = &[
     (Sql::Plain, "Back to Plain Lines", "Plain"),
     (Sql::Rows, "Insert Rows ('a','b')…", "Rows"),
     (Sql::Insert, "INSERT Statement from Header and Rows…", "INSERT"),
+    (Sql::Union, "Rows as SELECT … UNION ALL", "UNION"),
     (Sql::Convert, "Convert T-SQL / PostgreSQL (New Tab)", "Convert"),
+    (Sql::Format, "Format (Indent) Statement", "Format"),
+    (Sql::Upper, "Keywords to UPPER CASE", "UPPER"),
+    (Sql::Lower, "Keywords to lower case", "lower"),
+    (Sql::StripComments, "Remove Comments", "Uncomment"),
+    (Sql::Unquote, "Remove Quotes Around Names", "Unquote"),
+    (Sql::QuoteDialect, "Names in the Quotes of This Dialect", "Names"),
+    (Sql::QuoteAll, "Quote Every Name in a List", "Quote all"),
+    (Sql::ToProgram(Program::Quoted), "Script to String: \"line\" + (C#, Java, JavaScript)", "To \"\""),
+    (Sql::ToProgram(Program::Verbatim), "Script to String: @\"…\" (C# verbatim)", "To @\"\""),
+    (Sql::ToProgram(Program::Python), "Script to String: (\"line\\n\" …) (Python)", "To py"),
+    (Sql::FromProgram, "String in Program Code to Script", "From \"\""),
 ];
+
+/// Commands that start a new group in the menu and the bar.
+fn starts_group(c: Sql) -> bool {
+    matches!(c, Sql::Plain | Sql::Rows | Sql::Convert | Sql::Format | Sql::ToProgram(Program::Quoted))
+}
 
 pub const CLEAN_COMMANDS: &[(Clean, &str)] = &[
     (Clean::Trim, "Trim Lines"),
@@ -38,6 +66,11 @@ pub const CLEAN_COMMANDS: &[(Clean, &str)] = &[
     (Clean::Invisible, "Remove Invisible Characters"),
     (Clean::Typographic, "Typographic Characters to Plain"),
 ];
+
+/// Apply a text function to the lines as one text.
+fn text_tool(lines: &[String], f: impl Fn(&str) -> String) -> Vec<String> {
+    f(&lines.join("\n")).split('\n').map(str::to_owned).collect()
+}
 
 /// Delimiters offered when a command splits rows into columns.
 const DELIMITERS: [(char, &str); 3] = [(',', "Comma  ,"), (';', "Semicolon  ;"), ('\t', "Tab")];
@@ -112,7 +145,22 @@ impl App {
             Sql::Brackets => sqltools::bracket_list(&lines, d),
             Sql::OneLine => sqltools::list_one_line(&lines, d),
             Sql::Plain => sqltools::plain_list(&lines),
+            Sql::Union => sqltools::union_rows(&lines, sqltools::guess_delimiter(&lines), d),
             Sql::Convert => return,
+            Sql::Format => Ok(text_tool(&lines, |t| sqlformat::format(t, 4))),
+            Sql::Upper => Ok(text_tool(&lines, |t| sqlformat::keyword_case(t, true))),
+            Sql::Lower => Ok(text_tool(&lines, |t| sqlformat::keyword_case(t, false))),
+            Sql::StripComments => Ok(text_tool(&lines, sqlformat::strip_comments)),
+            Sql::Unquote => match sqlformat::unquote_names(&lines.join("\n")) {
+                (_, 0) => Err("There are no quoted names to change".into()),
+                (t, _) => Ok(t.split('\n').map(str::to_owned).collect()),
+            },
+            Sql::QuoteDialect | Sql::QuoteAll => match sqlformat::quote_names(&lines.join("\n"), d, cmd == Sql::QuoteAll) {
+                (_, 0) => Err("There are no names to change".into()),
+                (t, _) => Ok(t.split('\n').map(str::to_owned).collect()),
+            },
+            Sql::ToProgram(p) => Ok(sqlformat::to_program(&lines, p)),
+            Sql::FromProgram => sqlformat::from_program(&lines),
             // These split the lines into columns: ask at which character first.
             Sql::Rows | Sql::Insert => {
                 let delim = sqltools::guess_delimiter(&lines);
@@ -227,7 +275,7 @@ impl App {
         ui.set_min_width(260.0);
         let mut chosen = None;
         for (cmd, label, _) in SQL_COMMANDS {
-            if matches!(cmd, Sql::Plain | Sql::Rows | Sql::Convert) {
+            if starts_group(*cmd) {
                 ui.separator();
             }
             if ui.add(mi(label, "")).clicked() {
@@ -270,7 +318,7 @@ impl App {
                     super::markdown::bar_style(ui);
                     let button = |ui: &mut egui::Ui, text: &str, tip: &str| super::markdown::bar_button(ui, text, tip);
                     for (cmd, label, short) in SQL_COMMANDS {
-                        if matches!(cmd, Sql::Plain | Sql::Rows | Sql::Convert) {
+                        if starts_group(*cmd) {
                             ui.separator();
                         }
                         if button(ui, short, label) {

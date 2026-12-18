@@ -17,6 +17,7 @@ mod csvview;
 mod json;
 mod scripts;
 mod jsonview;
+mod linetools;
 mod xmlview;
 mod markdown;
 mod quickopen;
@@ -180,6 +181,7 @@ enum Dialog {
     JsonCompare { other: u64, schema: bool },
     /// A CSV command asking for its settings.
     Csv(Box<csvview::State>),
+    Line(Box<linetools::State>),
 }
 
 /// Asks for an image file, starting in the given folder; `None` when cancelled.
@@ -2027,6 +2029,7 @@ impl App {
                         }
                     });
                     submenu(ui, "Clean Up Text", |ui| self.clean_menu(ui));
+                    submenu(ui, "Split, Filter and Count Lines", |ui| self.line_menu(ui));
                     submenu(ui, "Encode and Convert", |ui| self.convert_menu(ui));
                     ui.separator();
                     if ui.add(mi("Toggle Line Comment", "Ctrl+/")).clicked() {
@@ -2944,6 +2947,9 @@ impl App {
         if let Some(Dialog::Csv(st)) = self.dialog.take_if(|d| matches!(d, Dialog::Csv(_))) {
             return self.csv_dialog(ctx, st);
         }
+        if let Some(Dialog::Line(st)) = self.dialog.take_if(|d| matches!(d, Dialog::Line(_))) {
+            return self.line_dialog(ctx, st);
+        }
         let Some(d) = &self.dialog else { return };
         enum Act {
             None,
@@ -2953,7 +2959,7 @@ impl App {
         }
         let mut act = Act::None;
         match d {
-            Dialog::Csv(_) => {}
+            Dialog::Csv(_) | Dialog::Line(_) => {}
             Dialog::CloseTab(id) => {
                 let name = self.index_of(*id).map(|i| self.tabs[i].name()).unwrap_or_default();
                 egui::Window::new("Unsaved changes").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {

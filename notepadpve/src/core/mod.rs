@@ -1,6 +1,7 @@
 pub mod base64;
 pub mod csvjson;
 pub mod jsonextra;
+pub mod linetools;
 pub mod csvtools;
 pub mod document;
 pub mod editor;
@@ -27,5 +28,6 @@ pub mod theme;
 pub mod textops;
 pub mod settings;
 pub mod sqlconvert;
+pub mod sqlformat;
 pub mod sqltools;
 pub mod textclean;

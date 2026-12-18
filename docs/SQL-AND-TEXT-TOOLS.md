@@ -52,18 +52,18 @@ Xyz        'Xyz'           3        3
 ### Open
 - [ ] SQL-18 Backlog: conversion for Oracle, MySQL, MariaDB, SQLite and ANSI SQL
 - [ ] SQL-19 Better conversion: `DATEDIFF`, variables and `IF`, procedures and functions, temporary tables to `#name`, `UNPIVOT`, `OPENJSON` and `JSON_MODIFY`, `PIVOT` over a table without a source query, review with your scripts
-- [ ] SQL-10 `UPDATE` statements from rows with a key column
-- [ ] SQL-11 `IN` lists split at 1000 values for Oracle
-- [ ] SQL-12 Rows as `SELECT ... UNION ALL`
-- [ ] SQL-13 Quote and unquote identifiers
-- [ ] SQL-14 Keywords to upper or lower case
-- [ ] SQL-15 Format (indent) a statement
-- [ ] SQL-16 Remove comments
-- [ ] SQL-17 Script to program string and back
-- [ ] TXT-7 Split lines at a delimiter; join lines
-- [ ] TXT-8 Keep or delete lines that contain a text
-- [ ] TXT-9 Count how often each line occurs
-- [ ] TXT-10 Report of unusual characters
+- [x] SQL-10 `UPDATE` statements from rows with a key column (done with the CSV tools, EDT-18)
+- [x] SQL-11 `IN` lists split at 1000 values for Oracle (EDT-22)
+- [x] SQL-12 Rows as `SELECT ... UNION ALL` (EDT-22)
+- [x] SQL-13 Quote and unquote identifiers (EDT-22)
+- [x] SQL-14 Keywords to upper or lower case (EDT-22)
+- [x] SQL-15 Format (indent) a statement (EDT-22)
+- [x] SQL-16 Remove comments (EDT-22)
+- [x] SQL-17 Script to program string and back (EDT-22)
+- [x] TXT-7 Split lines at a delimiter; join lines (EDT-23)
+- [x] TXT-8 Keep or delete lines that contain a text (EDT-23)
+- [x] TXT-9 Count how often each line occurs (EDT-23)
+- [x] TXT-10 Report of unusual characters (EDT-23)
 - [x] XML tools: format, minify, validate with place, path at cursor, remove comments, escape (EDT-21)
 - [x] CSV-1 CSV and TSV tools: format, trim, quotes per column, column order, check, SQL INSERT and UPDATE, JSON both ways, Excel files (EDT-18)
 - [x] CSV-2 Sort rows by a column, keep or remove rows, align columns, lines with a wrong number of fields marked while typing (EDT-18)
