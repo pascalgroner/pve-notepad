@@ -106,12 +106,32 @@ pub fn list_one_line(lines: &[String], d: Dialect) -> Result<Vec<String>, String
     Ok(vec![literals(&values(lines)?, Quoting::Auto, d)?.join(", ")])
 }
 
-/// The list in brackets, ready to follow `IN`.
+/// Oracle accepts at most this many values in one `IN` list.
+pub const ORACLE_IN_MAX: usize = 1000;
+
+/// The list in brackets, ready to follow `IN`. For Oracle a list of more than 1000 values is
+/// written as several bracketed lists of at most 1000 (put `col IN` before each and join them with `OR`).
 pub fn bracket_list(lines: &[String], d: Dialect) -> Result<Vec<String>, String> {
-    let mut out = vec!["(".to_owned()];
-    out.extend(list(lines, Quoting::Auto, d)?);
-    out.push(")".to_owned());
+    let items = literals(&values(lines)?, Quoting::Auto, d)?;
+    let size = if d == Dialect::Oracle { ORACLE_IN_MAX } else { items.len() };
+    let mut out = Vec::new();
+    for chunk in items.chunks(size) {
+        out.push("(".to_owned());
+        out.extend(with_commas(chunk.to_vec()));
+        out.push(")".to_owned());
+    }
     Ok(out)
+}
+
+/// Rows as `SELECT 'a', 1 UNION ALL`; Oracle needs `FROM dual` in every select.
+pub fn union_rows(lines: &[String], delim: char, d: Dialect) -> Result<Vec<String>, String> {
+    let rows = table(lines, delim, d)?;
+    let n = rows.len();
+    Ok(rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| format!("SELECT {}{}{}", r.join(", "), if d == Dialect::Oracle { " FROM dual" } else { "" }, if i + 1 < n { " UNION ALL" } else { "" }))
+        .collect())
 }
 
 /// Back to plain values: brackets, separating commas and quotes are removed.
@@ -276,5 +296,17 @@ mod tests {
         for (name, d) in [("a.sql", Dialect::TSql), ("a.PGSQL", Dialect::Postgres), ("a.pkb", Dialect::Oracle), ("a.mysql", Dialect::MySql), ("a.mariadb", Dialect::MariaDb), ("noext", Dialect::TSql)] {
             assert_eq!(Dialect::from_file_name(Some(name)), d, "{name}");
         }
+    }
+
+    #[test]
+    fn oracle_in_lists_are_split_at_1000_and_rows_become_a_union() {
+        let lines: Vec<String> = (1..=2001).map(|n| n.to_string()).collect();
+        let out = bracket_list(&lines, Dialect::Oracle).unwrap();
+        assert_eq!(out.iter().filter(|l| *l == "(").count(), 3);
+        assert_eq!(out.len(), 2001 + 6);
+        assert_eq!(bracket_list(&lines, Dialect::TSql).unwrap().len(), 2003);
+        let rows = vec!["a;1".to_owned(), "b;2".to_owned()];
+        assert_eq!(union_rows(&rows, ';', Dialect::TSql).unwrap(), ["SELECT 'a', 1 UNION ALL", "SELECT 'b', 2"]);
+        assert_eq!(union_rows(&rows, ';', Dialect::Oracle).unwrap(), ["SELECT 'a', 1 FROM dual UNION ALL", "SELECT 'b', 2 FROM dual"]);
     }
 }

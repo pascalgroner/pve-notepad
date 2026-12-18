@@ -1415,6 +1415,51 @@ fn app10_menu_bar_and_dialect_follow_the_file_type() {
 }
 
 #[test]
+fn edt22_sql_statement_tools_change_the_text_in_one_step() {
+    use super::tools::Sql;
+    use crate::core::sqlformat::Program;
+    let mut h = Harness::with_files(&[("q.sql", b"select a, [b] from t -- note\nwhere x = 1\n")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::StripComments, &ctx);
+    assert_eq!(h.text(), "select a, [b] from t\nwhere x = 1\n");
+    h.app.sql_action(Sql::Upper, &ctx);
+    assert_eq!(h.text(), "SELECT a, [b] FROM t\nWHERE x = 1\n");
+    h.app.sql_action(Sql::Unquote, &ctx);
+    assert_eq!(h.text(), "SELECT a, b FROM t\nWHERE x = 1\n");
+    h.app.sql_action(Sql::Format, &ctx);
+    assert_eq!(h.text(), "SELECT\n    a,\n    b\nFROM t\nWHERE x = 1\n");
+    h.app.sql_action(Sql::ToProgram(Program::Quoted), &ctx);
+    assert!(h.text().starts_with("\"SELECT \" +\n"), "{}", h.text());
+    h.app.sql_action(Sql::FromProgram, &ctx);
+    assert_eq!(h.text(), "SELECT\n    a,\n    b\nFROM t\nWHERE x = 1\n");
+    let mut h = Harness::with_files(&[("u.sql", b"a;1\nb;2\n")]);
+    let ctx = h.ctx.clone();
+    h.app.sql_action(Sql::Union, &ctx);
+    assert_eq!(h.text(), "SELECT 'a', 1 UNION ALL\nSELECT 'b', 2\n");
+}
+
+#[test]
+fn edt23_line_tools_ask_then_change_the_lines_or_open_a_report() {
+    use super::linetools::Line;
+    let mut h = Harness::with_files(&[("a.txt", b"apple\nBanana\napple\ncherry\n")]);
+    let ctx = h.ctx.clone();
+    h.app.line_action(Line::Delete, &ctx);
+    assert!(h.screen().contains("Regular expression"));
+    for c in "APP".chars() {
+        h.frame(vec![egui::Event::Text(c.to_string())]);
+    }
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "Banana\ncherry\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.app.line_action(Line::Count, &ctx);
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.text(), "2\tapple\n1\tBanana\n1\tcherry");
+    h.app.active = 0;
+    h.app.line_action(Line::Unusual, &ctx);
+    assert!(h.message().contains("only printable ASCII"), "{}", h.message());
+}
+
+#[test]
 fn edt14_lists_replace_the_lines_in_one_step() {
     use super::tools::Sql;
     let mut h = Harness::with_files(&[("q.sql", b"Abc\nO'Brien\n")]);
@@ -1448,6 +1493,69 @@ fn edt16_json_tools_change_the_text_or_point_at_the_error() {
     h.app.json_action(Json::Format, &ctx);
     assert!(h.message().starts_with("Line 2, column 8"), "{}", h.message());
     assert_eq!(h.text(), "{\n  \"a\": x\n}\n");
+}
+
+#[test]
+fn edt20_json_lines_keep_one_record_per_line() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.jsonl", b"{ \"b\" : 1, \"a\": 2 }\n{\"c\": [1, 2]}\n")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::Format, &ctx);
+    assert_eq!(h.text(), "{\"b\":1,\"a\":2}\n{\"c\":[1,2]}\n");
+    h.app.json_action(Json::SortKeys, &ctx);
+    assert_eq!(h.text(), "{\"a\":2,\"b\":1}\n{\"c\":[1,2]}\n");
+    h.app.json_action(Json::Validate, &ctx);
+    assert_eq!(h.message(), "Valid JSON");
+}
+
+#[test]
+fn edt20_decode_a_time_a_token_and_check_a_schema() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.json", b"{\"exp\": 1715934600}\n")]);
+    let ctx = h.ctx.clone();
+    h.app.tabs[0].view.editor.move_to(12, false);
+    h.app.json_action(Json::Decode, &ctx);
+    assert!(h.message().starts_with("2024-05-17 08:30:00 UTC"), "{}", h.message());
+    // Array of objects to SQL opens the SQL dialog on the rows.
+    let mut h = Harness::with_files(&[("b.json", b"[{\"id\":1,\"name\":\"Ann\"},{\"id\":2,\"name\":\"Bo\"}]")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::ToSql, &ctx);
+    assert!(h.screen().contains("INSERT"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "INSERT INTO table_name (id, name) VALUES\n(1,'Ann'),\n(2,'Bo');");
+    // Schema in another tab.
+    let mut h = Harness::with_files(&[("d.json", b"{\"id\":\"x\"}"), ("s.json", b"{\"required\":[\"id\",\"n\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}")]);
+    h.app.active = 0;
+    h.app.validate_with_schema(h.app.tabs[1].id);
+    assert_eq!(h.app.tabs.len(), 3, "the report opens in a new tab");
+    let report = h.text();
+    assert!(report.contains("$.id: expected integer") && report.contains("the name n is missing"), "{report}");
+}
+
+#[test]
+fn edt21_xml_tools_format_mark_errors_and_copy_the_path() {
+    use super::xmlview::Xml;
+    let mut h = Harness::with_files(&[("a.xml", b"<a><b>x</b><b>y</b></a>\n")]);
+    let ctx = h.ctx.clone();
+    assert!(h.screen().contains("Unescape"), "the XML bar shows");
+    h.app.xml_action(Xml::Format, &ctx);
+    assert_eq!(h.text(), "<a>\n  <b>x</b>\n  <b>y</b>\n</a>\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "<a><b>x</b><b>y</b></a>\n", "one undo step");
+    h.app.xml_action(Xml::Validate, &ctx);
+    assert_eq!(h.message(), "Well-formed XML");
+    h.app.tabs[0].view.editor.move_to(11, false);
+    h.app.xml_action(Xml::CopyPath, &ctx);
+    assert_eq!(h.message(), "Copied /a/b[2]");
+    let mut h = Harness::with_files(&[("bad.xml", b"<a>\n  <b>x</c>\n</a>\n")]);
+    let ctx = h.ctx.clone();
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.screen();
+    assert_eq!(h.app.tabs[0].view.diagnostics.len(), 1, "the first error is underlined");
+    h.app.xml_action(Xml::Format, &ctx);
+    assert!(h.message().starts_with("Line 2, column 7"), "{}", h.message());
+    assert_eq!(h.text(), "<a>\n  <b>x</c>\n</a>\n", "bad text stays as it is");
 }
 
 #[test]

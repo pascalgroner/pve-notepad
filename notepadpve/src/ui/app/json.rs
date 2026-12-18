@@ -12,12 +12,15 @@ pub enum Json {
     SortKeys,
     Validate,
     CopyPath,
+    Decode,
     Escape,
     Unescape,
     StripComments,
     LinesToArray,
     ArrayToLines,
     ToCsv,
+    ToSql,
+    Schema,
     Query,
     Outline,
     Compare,
@@ -36,15 +39,18 @@ pub const JSON_COMMANDS: &[(Json, &str, &str)] = &[
     (Json::SortKeys, "Sort Names and Format", "Sort"),
     (Json::Validate, "Validate", "Check"),
     (Json::CopyPath, "Copy Path at Cursor", "Path"),
+    (Json::Decode, "Decode Value at Cursor (Token, Unix Time)", "Decode"),
     (Json::Escape, "Escape as String", "Escape"),
     (Json::Unescape, "Unescape String", "Unescape"),
     (Json::StripComments, "Remove Comments and Trailing Commas", "Uncomment"),
     (Json::LinesToArray, "JSON Lines to Array", "Array"),
     (Json::ArrayToLines, "Array to JSON Lines", "Lines"),
     (Json::ToCsv, "Array of Objects to CSV (New Tab)\u{2026}", "CSV"),
+    (Json::ToSql, "Array of Objects to SQL (New Tab)\u{2026}", "SQL"),
     (Json::Outline, "Outline Tree", "Tree"),
     (Json::Query, "Query by Path\u{2026}", "Query"),
     (Json::Compare, "Compare with Another Tab\u{2026}", "Compare"),
+    (Json::Schema, "Validate Against Schema in Another Tab\u{2026}", "Schema"),
 ];
 
 /// Commands for any file: they work on the selection, else on the whole document.
@@ -57,12 +63,38 @@ pub const CONVERT_COMMANDS: &[(Json, &str)] = &[
 ];
 
 fn starts_group(c: Json) -> bool {
-    matches!(c, Json::Validate | Json::Escape | Json::StripComments | Json::ToCsv)
+    matches!(c, Json::Validate | Json::Escape | Json::StripComments | Json::ToCsv | Json::Outline)
 }
 
 impl App {
     pub(super) fn active_is_json(&self) -> bool {
         self.tabs.get(self.active).is_some_and(|t| t.view.syntax.language().is_some_and(|i| crate::core::highlight::LANGS[i].name == "JSON"))
+    }
+
+    /// The tab is a JSON Lines file (`.jsonl`, `.ndjson`).
+    pub(super) fn active_is_json_lines(&self) -> bool {
+        self.tabs.get(self.active).and_then(|t| t.path.as_deref()).and_then(Path::extension).is_some_and(|e| ["jsonl", "ndjson"].contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
+    }
+
+    /// Say what the selected value, or the one at the cursor, stands for.
+    fn decode_at_cursor(&mut self) {
+        use crate::core::jsonextra::{decode, token_at, Decoded};
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let e = &t.view.editor;
+        let token = if e.sel.is_empty() {
+            let row = e.line_of(e.sel.head);
+            let (a, b) = (e.line_start(row), e.line_end(row));
+            let line = e.doc.rope.slice(a..b).to_string();
+            let col: usize = line.chars().take(e.sel.head - a).map(char::len_utf8).sum();
+            token_at(&line, col).unwrap_or("").to_owned()
+        } else {
+            e.selected_text()
+        };
+        match decode(&token) {
+            Ok(Decoded::Time(s)) => self.say(s),
+            Ok(Decoded::Text(text)) => self.open_result(&text, "Plain Text"),
+            Err(why) => self.say(why),
+        }
     }
 
     pub(super) fn json_action(&mut self, cmd: Json, ctx: &egui::Context) {
@@ -74,7 +106,10 @@ impl App {
                 self.dialog = Some(Dialog::JsonQuery { path: "$".into(), error: None, fresh: true });
                 return;
             }
-            Json::Compare => return self.start_json_compare(),
+            Json::Compare => return self.start_json_compare(false),
+            Json::Schema => return self.start_json_compare(true),
+            Json::Decode => return self.decode_at_cursor(),
+            Json::ToSql => return self.json_to_sql(),
             Json::ToCsv => return self.csv_action(super::csvview::Csv::FromJson, ctx),
             Json::FromCsv => return self.csv_action(super::csvview::Csv::ToJson, ctx),
             _ => {}
@@ -98,7 +133,16 @@ impl App {
             _ => (body, ""),
         };
         let skipped = text.len() - text.trim_start().len();
+        let lines_file = self.active_is_json_lines();
+        let per_line = |f: fn(&str) -> Result<String, jsontools::Error>| crate::core::jsonextra::each_line(body, f);
         let result = match cmd {
+            // A JSON Lines file keeps one record per line, so every record is written compact.
+            Json::Format | Json::Minify if lines_file => per_line(jsontools::minify),
+            Json::SortKeys if lines_file => per_line(|l| jsontools::sort_keys(l).and_then(|s| jsontools::minify(&s))),
+            Json::Validate if lines_file => match jsontools::check(body, jsontools::Flavor::Lines) {
+                Some(e) => Err(e),
+                None => Ok(String::new()),
+            },
             Json::Format => jsontools::format(body),
             Json::Minify => jsontools::minify(body),
             Json::SortKeys => jsontools::sort_keys(body),

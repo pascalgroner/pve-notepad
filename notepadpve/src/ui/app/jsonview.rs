@@ -241,21 +241,21 @@ impl App {
         }
     }
 
-    pub(super) fn start_json_compare(&mut self) {
+    pub(super) fn start_json_compare(&mut self, schema: bool) {
         // Offer the next tab that is JSON, else simply the next one.
         let n = self.tabs.len();
         let others = (1..n).map(|step| (self.active + step) % n);
         let is_json = |i: &usize| self.tabs[*i].view.syntax.language().is_some_and(|l| crate::core::highlight::LANGS[l].name == "JSON");
         match others.clone().find(is_json).or_else(|| others.clone().next()) {
-            Some(i) => self.dialog = Some(Dialog::JsonCompare { other: self.tabs[i].id }),
-            None => self.say("Open the second document in another tab first"),
+            Some(i) => self.dialog = Some(Dialog::JsonCompare { other: self.tabs[i].id, schema }),
+            None => self.say(if schema { "Open the schema in another tab first" } else { "Open the second document in another tab first" }),
         }
     }
 
-    pub(super) fn json_compare_dialog(&mut self, ctx: &egui::Context, mut other: u64) {
+    pub(super) fn json_compare_dialog(&mut self, ctx: &egui::Context, mut other: u64, schema: bool) {
         let (mut ok, mut cancel) = (false, false);
-        egui::Window::new("Compare JSON").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
-            ui.label("Compare this document with:");
+        egui::Window::new(if schema { "Validate Against Schema" } else { "Compare JSON" }).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
+            ui.label(if schema { "The JSON Schema is the document in tab:" } else { "Compare this document with:" });
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for (i, t) in self.tabs.iter().enumerate() {
                     if i != self.active {
@@ -263,7 +263,7 @@ impl App {
                     }
                 }
             });
-            ui.label(egui::RichText::new("Layout and the order of names do not count; the order in arrays does.").weak().small());
+            ui.label(egui::RichText::new(if schema { "Checks types, names, limits, patterns, enum, items, alternatives and # references." } else { "Layout and the order of names do not count; the order in arrays does." }).weak().small());
             ui.horizontal(|ui| {
                 ok = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
@@ -271,12 +271,42 @@ impl App {
         });
         if ok {
             self.dialog = None;
-            self.compare_with(other);
+            if schema {
+                self.validate_with_schema(other);
+            } else {
+                self.compare_with(other);
+            }
         } else if cancel {
             self.dialog = None;
         } else {
-            self.dialog = Some(Dialog::JsonCompare { other });
+            self.dialog = Some(Dialog::JsonCompare { other, schema });
         }
+    }
+
+    /// Check the active document against the JSON Schema in the tab `other`; the problems open in a new tab.
+    pub(super) fn validate_with_schema(&mut self, other: u64) {
+        let Some(second) = self.index_of(other) else { return };
+        if self.tabs[second].loading.is_some() {
+            return self.say("The schema is still loading");
+        }
+        let (doc, schema) = (self.tabs[self.active].view.editor.text(), self.tabs[second].view.editor.text());
+        let (name, schema_name) = (self.tabs[self.active].name(), self.tabs[second].name());
+        let tree = |text: &str, what: &str| jsontools::tree(text).map_err(|e| {
+            let (line, col) = e.line_col(text);
+            format!("{what}: line {line}, column {col}: {}", e.what)
+        });
+        let (schema, doc) = match (tree(&schema, &schema_name), tree(&doc, &name)) {
+            (Ok(s), Ok(d)) => (s, d),
+            (Err(e), _) | (_, Err(e)) => return self.say(e),
+        };
+        let problems = crate::core::jsonextra::schema_problems(&schema, &doc);
+        if problems.is_empty() {
+            return self.say(format!("{name} fits the schema in {schema_name}"));
+        }
+        let n = problems.len();
+        let report = format!("{name} against {schema_name}\n\n{}\n", problems.join("\n"));
+        self.open_result(&report, "Plain Text");
+        self.say(if n == 1 { "1 problem".into() } else { format!("{n} problems") });
     }
 
     /// Compare the active tab with the tab `other`; differences open as a report in a new tab.

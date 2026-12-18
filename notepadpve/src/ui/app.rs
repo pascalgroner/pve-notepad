@@ -17,6 +17,8 @@ mod csvview;
 mod json;
 mod scripts;
 mod jsonview;
+mod linetools;
+mod xmlview;
 mod markdown;
 mod quickopen;
 mod tools;
@@ -123,6 +125,9 @@ struct Tab {
     json_check: jsonview::Check,
     /// Text revision the CSV line marks were made for.
     csv_rev: Option<u64>,
+    /// XML tabs: text revision of the check and its first error (char position and message).
+    xml_rev: Option<u64>,
+    xml_error: Option<(usize, String)>,
     follower: Option<Follower>,
     banner: Option<Banner>,
     mru: u64,
@@ -172,9 +177,11 @@ enum Dialog {
     /// Path typed for a JSON query.
     JsonQuery { path: String, error: Option<String>, fresh: bool },
     /// The tab to compare the active JSON document with.
-    JsonCompare { other: u64 },
+    /// Second document to compare with, or (`schema`) the schema to check this document against.
+    JsonCompare { other: u64, schema: bool },
     /// A CSV command asking for its settings.
     Csv(Box<csvview::State>),
+    Line(Box<linetools::State>),
 }
 
 /// Asks for an image file, starting in the given folder; `None` when cancelled.
@@ -317,6 +324,8 @@ impl Tab {
             lint: None,
             json_check: Default::default(),
             csv_rev: None,
+            xml_rev: None,
+            xml_error: None,
             follower: None,
             banner: None,
             mru: 0,
@@ -2020,6 +2029,7 @@ impl App {
                         }
                     });
                     submenu(ui, "Clean Up Text", |ui| self.clean_menu(ui));
+                    submenu(ui, "Split, Filter and Count Lines", |ui| self.line_menu(ui));
                     submenu(ui, "Encode and Convert", |ui| self.convert_menu(ui));
                     ui.separator();
                     if ui.add(mi("Toggle Line Comment", "Ctrl+/")).clicked() {
@@ -2199,6 +2209,9 @@ impl App {
                 }
                 if self.active_is_csv() {
                     submenu(ui, "CSV", |ui| self.csv_menu(ui));
+                }
+                if self.active_is_xml() {
+                    submenu(ui, "XML", |ui| self.xml_menu(ui));
                 }
                 submenu(ui, "Language", |ui| {
                     use crate::core::highlight::LANGS;
@@ -2934,6 +2947,9 @@ impl App {
         if let Some(Dialog::Csv(st)) = self.dialog.take_if(|d| matches!(d, Dialog::Csv(_))) {
             return self.csv_dialog(ctx, st);
         }
+        if let Some(Dialog::Line(st)) = self.dialog.take_if(|d| matches!(d, Dialog::Line(_))) {
+            return self.line_dialog(ctx, st);
+        }
         let Some(d) = &self.dialog else { return };
         enum Act {
             None,
@@ -2943,7 +2959,7 @@ impl App {
         }
         let mut act = Act::None;
         match d {
-            Dialog::Csv(_) => {}
+            Dialog::Csv(_) | Dialog::Line(_) => {}
             Dialog::CloseTab(id) => {
                 let name = self.index_of(*id).map(|i| self.tabs[i].name()).unwrap_or_default();
                 egui::Window::new("Unsaved changes").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
@@ -3126,9 +3142,9 @@ impl App {
                 let (path, error, fresh) = (path.clone(), error.clone(), *fresh);
                 self.json_query_dialog(ctx, path, error, fresh);
             }
-            Dialog::JsonCompare { other } => {
-                let other = *other;
-                self.json_compare_dialog(ctx, other);
+            Dialog::JsonCompare { other, schema } => {
+                let (other, schema) = (*other, *schema);
+                self.json_compare_dialog(ctx, other, schema);
             }
             Dialog::SqlRows { delim, table, error, fresh } => {
                 let (delim, table, error, fresh) = (*delim, table.clone(), error.clone(), *fresh);
@@ -3413,6 +3429,7 @@ impl App {
         self.sql_bar(ctx);
         self.json_bar(ctx);
         self.csv_bar(ctx);
+        self.xml_bar(ctx);
         self.banner_panel(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             self.find.show(ctx, &mut t.view, bar_frame(ctx));
