@@ -1695,7 +1695,10 @@ impl App {
                 // Too narrow for all menus side by side: they collapse into one hamburger menu.
                 let narrow = ctx.screen_rect().width() < self.menu_need + 24.0;
                 if narrow {
-                    ui.menu_button("\u{2630}", |ui| self.menus(ui, ctx)).response.on_hover_text("Menu");
+                    ui.menu_button("\u{2630}", |ui| {
+                        ui.spacing_mut().button_padding.x = MENU_ENTRY_PAD;
+                        self.menus(ui, ctx)
+                    }).response.on_hover_text("Menu");
                 } else {
                     let x0 = ui.cursor().left();
                     self.menus(ui, ctx);
@@ -3551,6 +3554,8 @@ fn tab_frame(ctx: &egui::Context) -> egui::Frame {
 
 /// Side padding of a menu title.
 const MENU_PAD: f32 = 10.0;
+/// Left and right space inside a menu entry; the highlight is inset from the menu edge by `menu_margin`.
+const MENU_ENTRY_PAD: f32 = 14.0;
 
 fn menu_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: EDGE - MENU_PAD, right: 6.0, top: 2.0, bottom: 2.0 })
@@ -3561,6 +3566,8 @@ fn menu_frame(ctx: &egui::Context) -> egui::Frame {
 fn submenu<R>(ui: &mut egui::Ui, title: impl Into<egui::WidgetText>, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<Option<R>> {
     ui.menu_button(title, |ui| {
         ui.ctx().move_to_top(ui.layer_id());
+        // Space between the entry text and the edge of its highlight (the bar's tighter padding is for titles).
+        ui.spacing_mut().button_padding.x = MENU_ENTRY_PAD;
         content(ui)
     })
 }
@@ -3812,7 +3819,7 @@ fn apply_style(ctx: &egui::Context) {
         sp.button_padding = egui::vec2(12.0, 7.0);
         sp.menu_width = 230.0;
         sp.interact_size = egui::vec2(24.0, 28.0);
-        sp.menu_margin = Margin::symmetric(4.0, 4.0);
+        sp.menu_margin = Margin::symmetric(6.0, 4.0);
         sp.window_margin = Margin::same(12.0);
         let v = &mut style.visuals;
         v.window_rounding = Rounding::same(8.0);
