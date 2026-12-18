@@ -13,6 +13,7 @@ use encoding_rs::Encoding;
 mod about;
 mod system;
 mod grep;
+mod csvview;
 mod json;
 mod jsonview;
 mod markdown;
@@ -169,6 +170,8 @@ enum Dialog {
     JsonQuery { path: String, error: Option<String>, fresh: bool },
     /// The tab to compare the active JSON document with.
     JsonCompare { other: u64 },
+    /// A CSV command asking for its settings.
+    Csv(Box<csvview::State>),
 }
 
 /// Asks for an image file, starting in the given folder; `None` when cancelled.
@@ -2173,6 +2176,9 @@ impl App {
                 if self.active_is_json() {
                     submenu(ui, "JSON", |ui| self.json_menu(ui));
                 }
+                if self.active_is_csv() {
+                    submenu(ui, "CSV", |ui| self.csv_menu(ui));
+                }
                 submenu(ui, "Language", |ui| {
                     use crate::core::highlight::LANGS;
                     ui.set_min_width(200.0);
@@ -2903,6 +2909,9 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(Dialog::Csv(st)) = self.dialog.take_if(|d| matches!(d, Dialog::Csv(_))) {
+            return self.csv_dialog(ctx, st);
+        }
         let Some(d) = &self.dialog else { return };
         enum Act {
             None,
@@ -2912,6 +2921,7 @@ impl App {
         }
         let mut act = Act::None;
         match d {
+            Dialog::Csv(_) => {}
             Dialog::CloseTab(id) => {
                 let name = self.index_of(*id).map(|i| self.tabs[i].name()).unwrap_or_default();
                 egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -3379,6 +3389,7 @@ impl App {
         self.format_bar(ctx);
         self.sql_bar(ctx);
         self.json_bar(ctx);
+        self.csv_bar(ctx);
         self.banner_panel(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             self.find.show(ctx, &mut t.view, bar_frame(ctx));

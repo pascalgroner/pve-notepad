@@ -100,6 +100,7 @@ pub const LANGS: &[Lang] = &[
     Lang { name: "XML", syntax: "XML", exts: &["xml", "xsd", "xsl", "svg", "csproj", "config", "resx"] },
     Lang { name: "CSS", syntax: "CSS", exts: &["css"] },
     Lang { name: "JSON", syntax: "JSON", exts: &["json", "jsonc"] },
+    Lang { name: "CSV / TSV", syntax: "", exts: &["csv", "tsv", "tab", "psv"] },
     Lang { name: "YAML", syntax: "YAML", exts: &["yml", "yaml"] },
     Lang { name: "TOML", syntax: "", exts: &["toml"] },
     Lang { name: "INI / Config", syntax: "", exts: &["ini", "cfg", "conf"] },
@@ -363,8 +364,8 @@ mod tests {
     }
 
     #[test]
-    fn the_language_menu_has_thirty_entries() {
-        assert_eq!(LANGS.len(), 30);
+    fn the_language_menu_has_thirty_one_entries() {
+        assert_eq!(LANGS.len(), 31);
     }
 
     #[test]

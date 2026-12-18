@@ -1,0 +1,419 @@
+//! CSV and TSV tools: reading and writing with a chosen delimiter and quote character, trimming,
+//! quoting per column, column order, a check, and SQL `INSERT` and `UPDATE` statements.
+//! No UI code; the dialogs live in `ui::app::csvview`.
+
+use super::sqltools::{is_plain_number, Dialect};
+
+/// Delimiter and quote character of a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Format {
+    pub delim: char,
+    pub quote: char,
+}
+
+impl Default for Format {
+    fn default() -> Self {
+        Format { delim: ',', quote: '"' }
+    }
+}
+
+/// Delimiters offered in the dialogs.
+pub const DELIMS: [(char, &str); 4] = [(',', "Comma"), (';', "Semicolon"), ('\t', "Tab"), ('|', "Pipe")];
+
+/// Quote characters offered in the dialogs.
+pub const QUOTES: [(char, &str); 2] = [('"', "\" double"), ('\'', "' single")];
+
+/// One field: its text and whether it was written between quotes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Field {
+    pub text: String,
+    pub quoted: bool,
+}
+
+impl Field {
+    pub fn new(text: impl Into<String>) -> Field {
+        Field { text: text.into(), quoted: false }
+    }
+}
+
+/// The records of a text, with the line each one starts on (from 1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Table {
+    pub rows: Vec<Vec<Field>>,
+    pub lines: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub line: usize,
+    pub what: String,
+}
+
+/// How the fields of a column are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Quote {
+    /// As they were, and quoted where the text needs it.
+    #[default]
+    Keep,
+    Always,
+    /// Only where the text needs it (delimiter, quote or line break inside).
+    Needed,
+}
+
+/// The most likely delimiter and quote character of a text, from its first lines.
+pub fn detect(text: &str) -> Format {
+    let text = text.trim_start_matches('\u{feff}');
+    let head: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).take(8).collect();
+    let count = |d: char| head.iter().map(|l| l.matches(d).count()).sum::<usize>();
+    let mut delim = ',';
+    let mut best = 0;
+    for d in ['\t', ';', '|', ','] {
+        if count(d) > best {
+            (delim, best) = (d, count(d));
+        }
+    }
+    let boundary = |q: char| head.iter().any(|l| l.starts_with(q) || l.contains(&format!("{delim}{q}")));
+    let quote = if boundary('\'') && !boundary('"') { '\'' } else { '"' };
+    Format { delim, quote }
+}
+
+/// Split a text into records and fields. A quote counts only at the start of a field; inside, the
+/// quote character doubled stands for itself. Empty lines are skipped.
+pub fn parse(text: &str, f: Format) -> Result<Table, Error> {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut t = Table::default();
+    let (mut record, mut field) = (Vec::new(), String::new());
+    let (mut quoted, mut inside) = (false, false);
+    let (mut line, mut start, mut opened) = (1, 1, 1);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\n' {
+            line += 1;
+        }
+        if inside {
+            if c == f.quote {
+                if chars.peek() == Some(&f.quote) {
+                    field.push(c);
+                    chars.next();
+                } else {
+                    inside = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else if c == f.quote && field.is_empty() && !quoted {
+            (quoted, inside, opened) = (true, true, line);
+        } else if c == f.delim {
+            record.push(Field { text: std::mem::take(&mut field), quoted: std::mem::take(&mut quoted) });
+        } else if c == '\n' || (c == '\r' && chars.peek() == Some(&'\n')) {
+            if c == '\r' {
+                chars.next();
+                line += 1;
+            }
+            if !record.is_empty() || !field.is_empty() || quoted {
+                record.push(Field { text: std::mem::take(&mut field), quoted: std::mem::take(&mut quoted) });
+                t.rows.push(std::mem::take(&mut record));
+                t.lines.push(start);
+            }
+            start = line;
+        } else {
+            field.push(c);
+        }
+    }
+    if inside {
+        return Err(Error { line: opened, what: "the quoted field is not closed".into() });
+    }
+    if !record.is_empty() || !field.is_empty() || quoted {
+        record.push(Field { text: field, quoted });
+        t.rows.push(record);
+        t.lines.push(start);
+    }
+    Ok(t)
+}
+
+fn needs_quotes(s: &str, f: Format) -> bool {
+    s.contains([f.delim, f.quote, '\n', '\r'])
+}
+
+fn field_text(field: &Field, f: Format, q: Quote) -> String {
+    let quote = match q {
+        Quote::Always => true,
+        Quote::Keep => field.quoted || needs_quotes(&field.text, f),
+        Quote::Needed => needs_quotes(&field.text, f),
+    };
+    if !quote {
+        return field.text.clone();
+    }
+    let doubled = field.text.replace(f.quote, &format!("{0}{0}", f.quote));
+    format!("{0}{doubled}{0}", f.quote)
+}
+
+/// The table as text, records separated by `\n`.
+pub fn write(t: &Table, f: Format) -> String {
+    write_with(t, f, &[])
+}
+
+/// As `write`, with a quote mode per column (missing entries mean `Keep`).
+pub fn write_with(t: &Table, f: Format, modes: &[Quote]) -> String {
+    let delim = f.delim.to_string();
+    t.rows
+        .iter()
+        .map(|r| r.iter().enumerate().map(|(i, c)| field_text(c, f, modes.get(i).copied().unwrap_or_default())).collect::<Vec<_>>().join(&delim))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The same data in another delimiter and quote character; fields stay quoted as they were.
+pub fn convert(text: &str, from: Format, to: Format) -> Result<String, Error> {
+    Ok(write(&parse(text, from)?, to))
+}
+
+/// Number of fields in the widest record.
+pub fn width(t: &Table) -> usize {
+    t.rows.iter().map(Vec::len).max().unwrap_or(0)
+}
+
+/// Column names: the first record, or `Column N`; blank names get the same.
+pub fn names(t: &Table, header: bool) -> Vec<String> {
+    (0..width(t))
+        .map(|i| match t.rows.first().and_then(|r| r.get(i)) {
+            Some(f) if header && !f.text.trim().is_empty() => f.text.trim().to_owned(),
+            _ => format!("Column {}", i + 1),
+        })
+        .collect()
+}
+
+/// The first problem: a record with another number of fields than the first one.
+pub fn check(text: &str, f: Format) -> Option<(usize, String)> {
+    let t = match parse(text, f) {
+        Ok(t) => t,
+        Err(e) => return Some((e.line, e.what)),
+    };
+    let first = t.rows.first()?.len();
+    t.rows.iter().zip(&t.lines).find(|(r, _)| r.len() != first).map(|(r, l)| (*l, format!("{} fields, the first line has {first}", r.len())))
+}
+
+fn rectangular(t: &Table) -> Result<usize, String> {
+    let w = t.rows.first().map_or(0, Vec::len);
+    match t.rows.iter().zip(&t.lines).find(|(r, _)| r.len() != w) {
+        Some((r, l)) => Err(format!("Line {l} has {} fields, the first line has {w}", r.len())),
+        None => Ok(w),
+    }
+}
+
+/// White space and characters that show nothing: zero-width and direction marks, soft hyphen,
+/// word joiner, byte order mark, and other control characters.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{00ad}' | '\u{180e}' | '\u{034f}') || c.is_control()
+}
+
+fn strip_char(c: char) -> bool {
+    c.is_whitespace() || is_invisible(c)
+}
+
+/// Remove white space and invisible characters at the start and end of the fields of the marked
+/// columns (`inside`: everywhere in the field, but keep line breaks and tabs). Returns how many
+/// fields changed.
+pub fn trim(t: &mut Table, cols: &[bool], inside: bool) -> usize {
+    let mut changed = 0;
+    for row in &mut t.rows {
+        for (i, f) in row.iter_mut().enumerate() {
+            if !cols.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let mut new = f.text.trim_matches(strip_char).to_owned();
+            if inside {
+                new.retain(|c| !is_invisible(c) || matches!(c, '\n' | '\r' | '\t'));
+            }
+            if new != f.text {
+                f.text = new;
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+/// The columns in the given order; columns not named are left out.
+pub fn arrange(t: &Table, order: &[usize]) -> Result<Table, String> {
+    rectangular(t)?;
+    let rows = t.rows.iter().map(|r| order.iter().filter_map(|&i| r.get(i).cloned()).collect()).collect();
+    Ok(Table { rows, lines: t.lines.clone() })
+}
+
+// ---- SQL ----
+
+fn is_word(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// A column name as the dialect writes it: plain words stay, anything else is quoted.
+pub fn identifier(name: &str, d: Dialect) -> String {
+    if is_word(name) {
+        return name.to_owned();
+    }
+    match d {
+        Dialect::TSql => format!("[{}]", name.replace(']', "]]")),
+        Dialect::MySql | Dialect::MariaDb => format!("`{}`", name.replace('`', "``")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
+}
+
+/// The values of one column as SQL literals. An empty bare field and `NULL` are `NULL`; a column of
+/// plain numbers is written bare, anything else as text.
+fn literals(t: &Table, col: usize, d: Dialect) -> Vec<Option<String>> {
+    let cell = |r: &Vec<Field>| -> Option<String> {
+        let f = r.get(col)?;
+        if !f.quoted && (f.text.is_empty() || f.text.eq_ignore_ascii_case("null")) { None } else { Some(f.text.clone()) }
+    };
+    let values: Vec<Option<String>> = t.rows.iter().skip(1).map(cell).collect();
+    let numbers = values.iter().flatten().all(|v| is_plain_number(v));
+    values.into_iter().map(|v| v.map(|v| if numbers { v } else { d.quote(&v) })).collect()
+}
+
+fn sql_table(t: &Table, table: &str) -> Result<(String, usize), String> {
+    let name = table.trim();
+    if name.is_empty() {
+        return Err("Enter a table name".into());
+    }
+    if t.rows.len() < 2 {
+        return Err("The first line names the columns; a second line is needed for the values".into());
+    }
+    Ok((name.to_owned(), rectangular(t)?))
+}
+
+/// `INSERT` statements; the first record names the columns. Oracle gets one statement per row,
+/// SQL Server at most 1000 rows per statement.
+pub fn sql_insert(t: &Table, table: &str, d: Dialect) -> Result<Vec<String>, String> {
+    let (name, width) = sql_table(t, table)?;
+    let columns: Vec<Vec<Option<String>>> = (0..width).map(|c| literals(t, c, d)).collect();
+    let rows: Vec<String> = (0..t.rows.len() - 1).map(|r| columns.iter().map(|c| c[r].clone().unwrap_or_else(|| "NULL".into())).collect::<Vec<_>>().join(",")).collect();
+    let head = format!("INSERT INTO {name} ({})", t.rows[0].iter().map(|f| identifier(f.text.trim(), d)).collect::<Vec<_>>().join(", "));
+    if d == Dialect::Oracle {
+        return Ok(rows.iter().map(|r| format!("{head} VALUES ({r});")).collect());
+    }
+    let size = if d == Dialect::TSql { 1000 } else { rows.len() };
+    let mut out = Vec::new();
+    for chunk in rows.chunks(size) {
+        out.push(format!("{head} VALUES"));
+        let n = chunk.len();
+        out.extend(chunk.iter().enumerate().map(|(i, r)| format!("({r}){}", if i + 1 == n { ";" } else { "," })));
+    }
+    Ok(out)
+}
+
+/// One `UPDATE` per row: the key columns select the row, all others are set.
+pub fn sql_update(t: &Table, table: &str, keys: &[bool], d: Dialect) -> Result<Vec<String>, String> {
+    let (name, width) = sql_table(t, table)?;
+    let key = |c: usize| keys.get(c).copied().unwrap_or(false);
+    if !(0..width).any(key) {
+        return Err("Choose at least one key column for the WHERE part".into());
+    }
+    if (0..width).all(key) {
+        return Err("Leave at least one column that is not a key; it is the one to set".into());
+    }
+    let columns: Vec<Vec<Option<String>>> = (0..width).map(|c| literals(t, c, d)).collect();
+    let idents: Vec<String> = t.rows[0].iter().map(|f| identifier(f.text.trim(), d)).collect();
+    Ok((0..t.rows.len() - 1)
+        .map(|r| {
+            let value = |c: usize| columns[c][r].clone().unwrap_or_else(|| "NULL".into());
+            let set: Vec<String> = (0..width).filter(|&c| !key(c)).map(|c| format!("{} = {}", idents[c], value(c))).collect();
+            let wher: Vec<String> = (0..width).filter(|&c| key(c)).map(|c| if columns[c][r].is_none() { format!("{} IS NULL", idents[c]) } else { format!("{} = {}", idents[c], value(c)) }).collect();
+            format!("UPDATE {name} SET {} WHERE {};", set.join(", "), wher.join(" AND "))
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const C: Format = Format { delim: ',', quote: '"' };
+
+    fn texts(t: &Table) -> Vec<Vec<&str>> {
+        t.rows.iter().map(|r| r.iter().map(|f| f.text.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn reads_quotes_line_breaks_and_empty_lines() {
+        let t = parse("a,\"b,\"\"c\"\"\",d\r\n\r\n\"x\ny\",,z\n", C).unwrap();
+        assert_eq!(texts(&t), [vec!["a", "b,\"c\"", "d"], vec!["x\ny", "", "z"]]);
+        assert_eq!(t.lines, [1, 3]);
+        assert!(t.rows[0][1].quoted && !t.rows[0][0].quoted);
+        assert_eq!(parse("a\n\"x", C).unwrap_err(), Error { line: 2, what: "the quoted field is not closed".into() });
+        // A quote inside a bare field is just a character.
+        assert_eq!(texts(&parse("a\"b,c", C).unwrap()), [vec!["a\"b", "c"]]);
+    }
+
+    #[test]
+    fn detects_delimiter_and_quote() {
+        assert_eq!(detect("a;b;c\n1;2;3"), Format { delim: ';', quote: '"' });
+        assert_eq!(detect("a\tb\n1,5\t2"), Format { delim: '\t', quote: '"' });
+        assert_eq!(detect("'a','b'\n'1','2'"), Format { delim: ',', quote: '\'' });
+        assert_eq!(detect("one"), C);
+    }
+
+    #[test]
+    fn converts_delimiter_and_quote() {
+        let to = Format { delim: ';', quote: '\'' };
+        assert_eq!(convert("a,\"b;c\",\"it's\"\n1,2,3", C, to).unwrap(), "a;'b;c';'it''s'\n1;2;3");
+        assert_eq!(convert("a;'b,c'", Format { delim: ';', quote: '\'' }, C).unwrap(), "a,\"b,c\"");
+        // Text with the new delimiter gets quoted.
+        assert_eq!(convert("a,b\n1,x;y", C, Format { delim: ';', quote: '"' }).unwrap(), "a;b\n1;\"x;y\"");
+    }
+
+    #[test]
+    fn quotes_per_column() {
+        let t = parse("a,b\n\"1\",x y", C).unwrap();
+        assert_eq!(write_with(&t, C, &[Quote::Needed, Quote::Always]), "a,\"b\"\n1,\"x y\"");
+        assert_eq!(write(&t, C), "a,b\n\"1\",x y");
+    }
+
+    #[test]
+    fn trims_spaces_and_invisible_characters() {
+        let mut t = parse(" a ,\u{feff}\u{200b}b\u{a0},c\u{200b}d\n x,\t y\t,z", C).unwrap();
+        assert_eq!(trim(&mut t, &[true, true, false], false), 4);
+        assert_eq!(texts(&t), [vec!["a", "b", "c\u{200b}d"], vec!["x", "y", "z"]]);
+        assert_eq!(trim(&mut t, &[false, false, true], true), 1);
+        assert_eq!(texts(&t)[0][2], "cd");
+        // Inside a field, line breaks stay.
+        let mut t = parse("\"a\n\u{200b}b\"", C).unwrap();
+        trim(&mut t, &[true], true);
+        assert_eq!(t.rows[0][0].text, "a\nb");
+    }
+
+    #[test]
+    fn moves_and_removes_columns() {
+        let t = parse("a,b,c\n1,2,3", C).unwrap();
+        assert_eq!(write(&arrange(&t, &[2, 0]).unwrap(), C), "c,a\n3,1");
+        assert!(arrange(&parse("a,b\n1", C).unwrap(), &[0]).unwrap_err().contains("Line 2"));
+    }
+
+    #[test]
+    fn checks_the_number_of_fields() {
+        assert_eq!(check("a,b\n1,2", C), None);
+        assert_eq!(check("a,b\n1,2\n3", C), Some((3, "1 fields, the first line has 2".into())));
+        assert_eq!(check("a\n\"x", C).unwrap().0, 2);
+    }
+
+    #[test]
+    fn insert_statements() {
+        let t = parse("id,Full Name,note\n1,Ann,\n2,O'Brien,null\n", C).unwrap();
+        assert_eq!(sql_insert(&t, "t", Dialect::TSql).unwrap(), ["INSERT INTO t (id, [Full Name], note) VALUES", "(1,'Ann',NULL),", "(2,'O''Brien',NULL);"]);
+        assert_eq!(sql_insert(&t, "t", Dialect::Oracle).unwrap()[1], "INSERT INTO t (id, \"Full Name\", note) VALUES (2,'O''Brien',NULL);");
+        assert!(sql_insert(&t, " ", Dialect::TSql).is_err());
+        assert!(sql_insert(&parse("a", C).unwrap(), "t", Dialect::TSql).is_err());
+    }
+
+    #[test]
+    fn update_statements() {
+        let t = parse("id,name,qty\n1,Ann,5\n2,\"007\",", C).unwrap();
+        let out = sql_update(&t, "t", &[true, false, false], Dialect::Postgres).unwrap();
+        assert_eq!(out, ["UPDATE t SET name = 'Ann', qty = 5 WHERE id = 1;", "UPDATE t SET name = '007', qty = NULL WHERE id = 2;"]);
+        // A null key is matched with IS NULL; numbers are bare only when the whole column is.
+        let t = parse("k,v\n,x\n2,y", C).unwrap();
+        assert_eq!(sql_update(&t, "t", &[true, false], Dialect::Ansi).unwrap()[0], "UPDATE t SET v = 'x' WHERE k IS NULL;");
+        assert!(sql_update(&t, "t", &[false, false], Dialect::Ansi).unwrap_err().contains("key"));
+        assert!(sql_update(&t, "t", &[true, true], Dialect::Ansi).is_err());
+    }
+}

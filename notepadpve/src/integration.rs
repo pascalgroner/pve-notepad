@@ -9,7 +9,7 @@ use std::path::Path;
 /// File types that can open directly in the program (the installer's `DirectTypes`).
 pub const DIRECT_TYPES: &[&str] = &[".md", ".markdown", ".log", ".txt", ".ini", ".cfg", ".conf", ".json", ".xml", ".yml", ".yaml", ".toml"];
 /// Every type listed under "Open with" (the installer's `KnownTypes`).
-pub const KNOWN_TYPES: &str = ".txt,.text,.log,.logs,.errlog,.trace,.md,.markdown,.mdown,.rs,.c,.h,.cpp,.cc,.cxx,.hpp,.hh,.hxx,.cs,.java,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.pyw,.go,.php,.rb,.sh,.bash,.zsh,.bat,.cmd,.ps1,.psm1,.sql,.ddl,.dml,.tsql,.pgsql,.psql,.pks,.pkb,.pls,.plsql,.mysql,.mariadb,.html,.htm,.xhtml,.xml,.xsd,.xsl,.svg,.csproj,.config,.resx,.css,.json,.jsonc,.yml,.yaml,.toml,.ini,.cfg,.conf,.diff,.patch,.mk,.mak,.lua,.pl,.pm,.tex";
+pub const KNOWN_TYPES: &str = ".txt,.text,.log,.logs,.errlog,.trace,.md,.markdown,.mdown,.rs,.c,.h,.cpp,.cc,.cxx,.hpp,.hh,.hxx,.cs,.java,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.pyw,.go,.php,.rb,.sh,.bash,.zsh,.bat,.cmd,.ps1,.psm1,.sql,.ddl,.dml,.tsql,.pgsql,.psql,.pks,.pkb,.pls,.plsql,.mysql,.mariadb,.html,.htm,.xhtml,.xml,.xsd,.xsl,.svg,.csproj,.config,.resx,.css,.json,.jsonc,.yml,.yaml,.toml,.ini,.cfg,.conf,.csv,.tsv,.tab,.psv,.diff,.patch,.mk,.mak,.lua,.pl,.pm,.tex";
 /// Listed under Settings > Default apps after `--register-file-types`.
 pub const EXTENSIONS: &[&str] = &[".txt", ".md", ".markdown", ".log"];
 

@@ -1,6 +1,6 @@
 [package]
 name = "notepadpve"
-version = "0.9.76"
+version = "0.9.77"
 edition = "2021"
 rust-version = "1.89"
 description = "PVE Notepad: a compact cross-platform text editor with first-class Markdown"
@@ -36,6 +36,8 @@ serde_json = "1"
 directories = "5"
 toml = "0.8"
 regex = "1"
+# Reads and writes the zip container of Excel files.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 fancy-regex = { version = "0.13", optional = true }
 eframe = { version = "0.29", optional = true, default-features = false, features = ["glow"] }
 rfd = { version = "0.15", optional = true }

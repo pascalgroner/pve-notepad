@@ -63,6 +63,7 @@ window manager, real hardware).
 | EDT-15 | `core::sqlconvert`; app `edt15_*` | B: run converted scripts on both servers |
 | EDT-16 | `core::jsontools`; app `edt16_*` | G: action bar, menu, error tooltip, outline panel, query and compare windows |
 | EDT-17 | `core::base64`, `core::jsontools`; app `edt17_*` | G: submenu |
+| EDT-18 | `core::csvtools`, `core::csvjson`, `core::xlsx`, `ui::app::csvview`; app `edt18_*` | G: CSV menu and bar, dialogs, Excel file opens in a spreadsheet program |
 | SRC-1 | `ui::find_panel`; app `src1_*` | E |
 | SRC-2 | `core::search` | E |
 | SRC-3 | `core::search`, `ui::find_panel`; app `src3_*` | |

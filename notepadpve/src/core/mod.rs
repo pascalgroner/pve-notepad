@@ -1,4 +1,6 @@
 pub mod base64;
+pub mod csvjson;
+pub mod csvtools;
 pub mod document;
 pub mod editor;
 pub mod encoding;
@@ -15,6 +17,7 @@ pub mod mdlint;
 pub mod mdrender;
 pub mod mdtext;
 pub mod update;
+pub mod xlsx;
 pub mod search;
 pub mod session;
 pub mod tabs;

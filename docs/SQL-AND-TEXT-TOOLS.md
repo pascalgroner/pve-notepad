@@ -64,7 +64,9 @@ Xyz        'Xyz'           3        3
 - [ ] TXT-8 Keep or delete lines that contain a text
 - [ ] TXT-9 Count how often each line occurs
 - [ ] TXT-10 Report of unusual characters
-- [ ] XML and CSV tools
+- [ ] XML tools
+- [x] CSV-1 CSV and TSV tools: format, trim, quotes per column, column order, check, SQL INSERT and UPDATE, JSON both ways, Excel files (EDT-18)
+- [ ] CSV-2 Later: sort rows by a column, filter rows, align columns, table view, mark rows with a wrong number of fields while typing
 - [x] JSON-1 Format, minify, sort names, validate, path, string escaping, comments, JSON Lines (EDT-16)
 
 ### JSON proposals

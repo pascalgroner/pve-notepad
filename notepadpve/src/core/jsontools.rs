@@ -469,146 +469,58 @@ fn compact(v: &Value, src: &str) -> String {
     out
 }
 
+/// A document with decoded strings, for converting to other formats; numbers keep their digits.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tree {
+    Null,
+    Bool(bool),
+    Number(String),
+    Str(String),
+    Array(Vec<Tree>),
+    Object(Vec<(String, Tree)>),
+}
+
+impl Tree {
+    /// The value as compact JSON.
+    pub fn to_json(&self) -> String {
+        match self {
+            Tree::Null => "null".into(),
+            Tree::Bool(b) => b.to_string(),
+            Tree::Number(n) => n.clone(),
+            Tree::Str(s) => escape(s),
+            Tree::Array(a) => format!("[{}]", a.iter().map(Tree::to_json).collect::<Vec<_>>().join(",")),
+            Tree::Object(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{}:{}", escape(k), v.to_json())).collect::<Vec<_>>().join(",")),
+        }
+    }
+}
+
+fn tree_of(v: &Value, src: &str) -> Tree {
+    match v {
+        Value::Scalar(a, b) => match &src[*a..*b] {
+            "null" => Tree::Null,
+            "true" => Tree::Bool(true),
+            "false" => Tree::Bool(false),
+            raw if raw.starts_with('"') => Tree::Str(unquoted(raw)),
+            raw => Tree::Number(raw.to_owned()),
+        },
+        Value::Array(_, _, items) => Tree::Array(items.iter().map(|i| tree_of(i, src)).collect()),
+        Value::Object(_, _, fields) => Tree::Object(fields.iter().map(|((a, b), v)| (unquoted(&src[*a..*b]), tree_of(v, src))).collect()),
+    }
+}
+
+/// Parse a document into a `Tree`.
+pub fn tree(text: &str) -> Result<Tree, Error> {
+    Ok(tree_of(&parse(text)?, text))
+}
+
 /// Would this bare CSV field be read back as something else than a string?
-fn looks_typed(s: &str) -> bool {
+pub fn looks_typed(s: &str) -> bool {
     matches!(s, "true" | "false" | "null") || is_number(s)
 }
 
-fn is_structure(s: &str) -> bool {
+/// Is this text an object or array?
+pub fn is_structure(s: &str) -> bool {
     s.starts_with(['{', '[']) && parse(s).is_ok()
-}
-
-/// An array of objects as CSV: one column per name (in order of first appearance). Strings that
-/// would read back as a number, boolean, null or structure are quoted; null and missing are empty.
-pub fn array_to_csv(text: &str) -> Result<String, Error> {
-    let v = parse(text)?;
-    let Value::Array(_, _, items) = &v else {
-        return Err(Error { at: v.span().0, what: "CSV needs an array of objects" });
-    };
-    let mut names: Vec<String> = Vec::new();
-    let mut known: HashMap<String, usize> = HashMap::new();
-    let mut rows: Vec<Vec<(usize, String)>> = Vec::new();
-    for item in items {
-        let Value::Object(_, _, fields) = item else {
-            return Err(Error { at: item.span().0, what: "CSV needs an array of objects" });
-        };
-        let mut row = Vec::new();
-        for ((a, b), value) in fields {
-            let name = unquoted(&text[*a..*b]);
-            let col = *known.entry(name.clone()).or_insert_with(|| {
-                names.push(name);
-                names.len() - 1
-            });
-            let raw = &text[value.span().0..value.span().1];
-            let cell = match value {
-                Value::Scalar(..) if raw == "null" => String::new(),
-                Value::Scalar(..) if raw.starts_with('"') => {
-                    let s = unquoted(raw);
-                    let quote = s.is_empty() || looks_typed(&s) || s.contains([',', '"', '\n', '\r']) || s.trim() != s;
-                    if quote { csv_quoted(&s) } else { s }
-                }
-                Value::Scalar(..) => raw.to_owned(),
-                _ => csv_quoted_if_needed(&compact(value, text)),
-            };
-            row.push((col, cell));
-        }
-        rows.push(row);
-    }
-    if names.is_empty() {
-        return Err(Error { at: 0, what: "there are no names to make columns of" });
-    }
-    let mut out = names.iter().map(|n| csv_quoted_if_needed(n)).collect::<Vec<_>>().join(",");
-    for row in rows {
-        let mut cells = vec![""; names.len()];
-        for (col, cell) in &row {
-            cells[*col] = cell;
-        }
-        out.push('\n');
-        out.push_str(&cells.join(","));
-    }
-    Ok(out)
-}
-
-fn csv_quoted(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "\"\""))
-}
-
-fn csv_quoted_if_needed(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) || s.trim() != s { csv_quoted(s) } else { s.to_owned() }
-}
-
-/// Fields of a CSV text: (content, was quoted), record by record.
-fn csv_records(text: &str, delim: char) -> Result<Vec<Vec<(String, bool)>>, Error> {
-    let (mut records, mut record, mut field) = (Vec::new(), Vec::new(), String::new());
-    let (mut quoted, mut inside, mut opened) = (false, false, 0);
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if inside {
-            match c {
-                '"' if chars.peek().is_some_and(|&(_, n)| n == '"') => {
-                    field.push('"');
-                    chars.next();
-                }
-                '"' => inside = false,
-                _ => field.push(c),
-            }
-        } else if c == '"' && field.is_empty() && !quoted {
-            (quoted, inside, opened) = (true, true, i);
-        } else if c == delim {
-            record.push((std::mem::take(&mut field), std::mem::take(&mut quoted)));
-        } else if c == '\n' || (c == '\r' && chars.peek().is_some_and(|&(_, n)| n == '\n')) {
-            if c == '\r' {
-                chars.next();
-            }
-            if !record.is_empty() || !field.is_empty() || quoted {
-                record.push((std::mem::take(&mut field), std::mem::take(&mut quoted)));
-                records.push(std::mem::take(&mut record));
-            }
-        } else {
-            field.push(c);
-        }
-    }
-    if inside {
-        return Err(Error { at: opened, what: "the quoted field is not closed" });
-    }
-    if !record.is_empty() || !field.is_empty() || quoted {
-        record.push((field, quoted));
-        records.push(record);
-    }
-    Ok(records)
-}
-
-/// CSV with a header line (comma, semicolon or tab) to a formatted array of objects. Bare numbers,
-/// `true`, `false` and `null` keep their type, as do objects and arrays; empty bare fields are null.
-pub fn csv_to_array(text: &str) -> Result<String, Error> {
-    let text = text.trim_start_matches('\u{feff}');
-    let head = text.lines().next().unwrap_or("");
-    let delim = [',', ';', '\t'].into_iter().rev().max_by_key(|&d| head.matches(d).count()).unwrap_or(',');
-    let mut records = csv_records(text, delim)?.into_iter();
-    let names: Vec<String> = records.next().ok_or(Error { at: 0, what: "there is no header line" })?.into_iter().map(|(n, _)| escape(&n)).collect();
-    let mut items = Vec::new();
-    for record in records {
-        if record.len() > names.len() {
-            return Err(Error { at: 0, what: "a row has more fields than the header" });
-        }
-        let fields: Vec<String> = names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let value = match record.get(i) {
-                    // A structure needs quotes in CSV, so it counts quoted or not.
-                    Some((s, _)) if is_structure(s) => s.clone(),
-                    Some((s, false)) if looks_typed(s) => s.clone(),
-                    Some((s, false)) if s.is_empty() => "null".to_owned(),
-                    Some((s, _)) => escape(s),
-                    None => "null".to_owned(),
-                };
-                format!("{name}:{value}")
-            })
-            .collect();
-        items.push(format!("{{{}}}", fields.join(",")));
-    }
-    format(&format!("[{}]", items.join(",")))
 }
 
 /// One line of the outline tree, in document order.
@@ -917,19 +829,6 @@ mod tests {
         assert_eq!(check("{}\n{x}\n", Flavor::Lines).unwrap().at, 4);
         assert_eq!(html_to_string("<a href=\"x\">\n</a>"), "\"<a href=\\\"x\\\">\\n<\\/a>\"");
         assert_eq!(unescape(&html_to_string("</p>")).unwrap(), "</p>");
-    }
-
-    #[test]
-    fn csv_and_back_keeps_values_and_types() {
-        let src = r#"[{"id":1,"name":"a,b","s":"007","t":"true","n":null},{"id":2,"name":"x\n\"y\"","o":{"k":[1]},"e":""}]"#;
-        let csv = array_to_csv(src).unwrap();
-        assert!(csv.starts_with("id,name,s,t,n,o,e\n1,\"a,b\",007,\"true\",,,\n"), "{csv}");
-        let back = minify(&csv_to_array(&csv).unwrap()).unwrap();
-        assert_eq!(back, r#"[{"id":1,"name":"a,b","s":"007","t":"true","n":null,"o":null,"e":null},{"id":2,"name":"x\n\"y\"","s":null,"t":null,"n":null,"o":{"k":[1]},"e":""}]"#);
-        assert_eq!(minify(&csv_to_array("a;b\r\n1;x\r\n\r\n").unwrap()).unwrap(), r#"[{"a":1,"b":"x"}]"#);
-        assert!(array_to_csv("[1]").is_err());
-        assert!(csv_to_array("a\n\"x").is_err());
-        assert!(csv_to_array("a\n1,2").is_err());
     }
 
     #[test]

@@ -1495,8 +1495,13 @@ fn edt16_csv_query_and_compare_open_new_tabs() {
     let ctx = h.ctx.clone();
     assert_eq!(h.name(), "a.json");
     h.app.json_action(Json::ToCsv, &ctx);
+    assert!(h.screen().contains("Arrays inside an object"), "the dialog asks how to handle nested arrays");
+    h.key(Key::Enter, Modifiers::NONE);
     assert_eq!(h.text(), "id,n\n1,1");
+    assert!(h.app.active_is_csv(), "the result is a CSV tab");
     h.app.json_action(Json::FromCsv, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
     assert!(h.text().contains("\"id\": 1"), "{}", h.text());
     let a = (0..h.app.tabs.len()).find(|&i| h.app.tabs[i].name() == "a.json").unwrap();
     h.app.activate(a);
@@ -2060,4 +2065,46 @@ fn fil13_a_bad_pattern_and_a_missing_folder_are_reported() {
     h.app.grep.spec.mode = crate::core::search::Mode::Plain;
     grep_search(&mut h, &dir.join("nowhere"), "x", "");
     assert!(h.app.grep.status.contains("folder not found"), "{}", h.app.grep.status);
+}
+
+#[test]
+fn edt18_csv_tools_change_the_text_in_place() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"id,name\n1, Ann \n2,\"Bob\"\n")]);
+    let ctx = h.ctx.clone();
+    assert!(h.screen().contains("Quotes"), "the CSV bar shows");
+    // Delimiter and quote character: the dialog proposes the other delimiter.
+    h.app.csv_action(Csv::Convert, &ctx);
+    assert!(h.screen().contains("Write as:"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "id;name\n1; Ann \n2;\"Bob\"\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "id,name\n1, Ann \n2,\"Bob\"\n", "one undo step");
+    h.app.csv_action(Csv::Trim, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "id,name\n1,Ann\n2,\"Bob\"\n");
+    // Only the selection is changed.
+    h.app.tabs[0].view.editor.select_range(0, 7);
+    h.app.csv_action(Csv::Quotes, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "id,name\n1,Ann\n2,\"Bob\"\n", "nothing to change keeps the text");
+}
+
+#[test]
+fn edt18_csv_check_goes_to_the_line_and_sql_opens_a_new_tab() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"id,name\n1,Ann\n2\n")]);
+    let ctx = h.ctx.clone();
+    h.app.csv_action(Csv::Check, &ctx);
+    assert_eq!(h.message(), "Line 3: 1 fields, the first line has 2");
+    assert_eq!(h.app.tabs[0].view.editor.sel.head, 14, "the cursor is at the start of that line");
+    let mut h = Harness::with_files(&[("b.csv", b"id,name\n1,Ann\n2,O'Brien\n")]);
+    let ctx = h.ctx.clone();
+    h.app.csv_action(Csv::Sql, &ctx);
+    assert!(h.screen().contains("INSERT"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "INSERT INTO table_name (id, name) VALUES\n(1,'Ann'),\n(2,'O''Brien');");
+    assert_eq!(h.app.tabs.len(), 2, "the result is a new tab");
 }

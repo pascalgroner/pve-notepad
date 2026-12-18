@@ -41,7 +41,7 @@ pub const JSON_COMMANDS: &[(Json, &str, &str)] = &[
     (Json::StripComments, "Remove Comments and Trailing Commas", "Uncomment"),
     (Json::LinesToArray, "JSON Lines to Array", "Array"),
     (Json::ArrayToLines, "Array to JSON Lines", "Lines"),
-    (Json::ToCsv, "Array of Objects to CSV (New Tab)", "CSV"),
+    (Json::ToCsv, "Array of Objects to CSV (New Tab)\u{2026}", "CSV"),
     (Json::Outline, "Outline Tree", "Tree"),
     (Json::Query, "Query by Path\u{2026}", "Query"),
     (Json::Compare, "Compare with Another Tab\u{2026}", "Compare"),
@@ -53,7 +53,7 @@ pub const CONVERT_COMMANDS: &[(Json, &str)] = &[
     (Json::Base64Decode, "Base64 Decode"),
     (Json::HtmlToString, "HTML or Text to JSON String"),
     (Json::StringToText, "JSON String to HTML or Text"),
-    (Json::FromCsv, "CSV to JSON Array (New Tab)"),
+    (Json::FromCsv, "CSV to JSON Array (New Tab)\u{2026}"),
 ];
 
 fn starts_group(c: Json) -> bool {
@@ -75,7 +75,8 @@ impl App {
                 return;
             }
             Json::Compare => return self.start_json_compare(),
-            Json::ToCsv | Json::FromCsv => return self.csv_action(cmd),
+            Json::ToCsv => return self.csv_action(super::csvview::Csv::FromJson, ctx),
+            Json::FromCsv => return self.csv_action(super::csvview::Csv::ToJson, ctx),
             _ => {}
         }
         let edits = cmd != Json::Validate;
@@ -131,7 +132,7 @@ impl App {
     }
 
     /// The selected text, else the whole document; `None` in column mode.
-    fn selection_or_all(&mut self) -> Option<String> {
+    pub(super) fn selection_or_all(&mut self) -> Option<String> {
         let t = self.tabs.get(self.active)?;
         if t.view.column_mode || t.view.editor.column.is_some() {
             self.say("These commands do not work in column mode");
@@ -177,19 +178,6 @@ impl App {
         t.view.editor.move_to(0, false);
         t.view.lang_manual = language.is_some();
         t.view.syntax.set_language(language);
-    }
-
-    fn csv_action(&mut self, cmd: Json) {
-        let Some(text) = self.selection_or_all() else { return };
-        let (result, language) = match cmd {
-            Json::ToCsv => (jsontools::array_to_csv(text.trim().trim_end_matches(',')), ""),
-            _ => (jsontools::csv_to_array(&text), "JSON"),
-        };
-        match result {
-            Ok(new) => self.open_result(&new, language),
-            Err(e) if cmd == Json::ToCsv => self.say(format!("{} (select the array, or use a document that is one)", e.what)),
-            Err(e) => self.say(format!("This is not CSV: {}", e.what)),
-        }
     }
 
     pub(super) fn convert_menu(&mut self, ui: &mut egui::Ui) {

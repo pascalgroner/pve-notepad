@@ -1,0 +1,690 @@
+//! CSV and TSV tools: one table drives the CSV menu, the action bar and the command palette.
+//! Most commands ask in a dialog (delimiter, columns, ...) with a preview of the first lines;
+//! the work itself is done by `crate::core::csvtools`, `csvjson` and `xlsx`.
+
+use super::*;
+use crate::core::csvjson::{self, Arrays};
+use crate::core::csvtools::{self, Format, Quote, DELIMS, QUOTES};
+use crate::core::sqltools::{Dialect, DIALECTS};
+use crate::core::xlsx;
+
+/// The language name CSV and TSV files get.
+pub const LANGUAGE: &str = "CSV / TSV";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Csv {
+    Convert,
+    Trim,
+    Quotes,
+    Columns,
+    Check,
+    Sql,
+    ToJson,
+    FromJson,
+    ExcelOut,
+    ExcelIn,
+}
+
+/// Command, menu label, action bar text.
+pub const CSV_COMMANDS: &[(Csv, &str, &str)] = &[
+    (Csv::Convert, "Change Delimiter and Quote Character\u{2026}", "Format"),
+    (Csv::Trim, "Trim Columns\u{2026}", "Trim"),
+    (Csv::Quotes, "Quote Columns On or Off\u{2026}", "Quotes"),
+    (Csv::Columns, "Move and Remove Columns\u{2026}", "Columns"),
+    (Csv::Check, "Check Fields per Line", "Check"),
+    (Csv::Sql, "To SQL INSERT or UPDATE (New Tab)\u{2026}", "SQL"),
+    (Csv::ToJson, "To JSON (New Tab)\u{2026}", "To JSON"),
+    (Csv::FromJson, "From JSON Array (New Tab)\u{2026}", "From JSON"),
+    (Csv::ExcelOut, "Export to Excel File\u{2026}", "To Excel"),
+    (Csv::ExcelIn, "Import Excel File (New Tab)\u{2026}", "From Excel"),
+];
+
+fn starts_group(c: Csv) -> bool {
+    matches!(c, Csv::Check | Csv::Sql | Csv::ExcelOut)
+}
+
+/// What a command makes of the text.
+#[derive(Debug)]
+pub(super) enum Output {
+    /// Replaces the selection, else the whole document.
+    Replace(String),
+    /// Opens in a new tab of the given language.
+    New(String, &'static str),
+    File(Vec<u8>),
+}
+
+/// The state of a dialog; a snapshot of the text it works on is taken when it opens.
+pub(super) struct State {
+    kind: Csv,
+    text: String,
+    /// Format of the text, and the format to write.
+    from: Format,
+    to: Format,
+    names: Vec<String>,
+    names_for: Option<Format>,
+    on: Vec<bool>,
+    order: Vec<usize>,
+    quotes: Vec<Quote>,
+    inside: bool,
+    table: String,
+    update: bool,
+    dialect: Dialect,
+    flatten: bool,
+    arrays: u8,
+    sep: String,
+    unflatten: bool,
+    split: bool,
+    sheet: String,
+    bold: bool,
+    book: Vec<u8>,
+    sheets: Vec<String>,
+    sheet_at: usize,
+    file_name: String,
+    error: Option<String>,
+    /// The preview and the settings it was made for.
+    preview: (String, Vec<String>),
+    /// First frame of the dialog: the focus moves into it.
+    fresh: bool,
+}
+
+impl State {
+    fn new(kind: Csv, text: String, dialect: Dialect, file_name: String) -> State {
+        let from = csvtools::detect(&text);
+        State {
+            kind,
+            text,
+            from,
+            to: if kind == Csv::Convert { Format { delim: if from.delim == ';' { ',' } else { ';' }, quote: from.quote } } else { Format::default() },
+            names: Vec::new(),
+            names_for: None,
+            on: Vec::new(),
+            order: Vec::new(),
+            quotes: Vec::new(),
+            inside: false,
+            table: "table_name".into(),
+            update: false,
+            dialect,
+            flatten: true,
+            arrays: 0,
+            sep: "|".into(),
+            unflatten: true,
+            split: false,
+            sheet: "Sheet1".into(),
+            bold: true,
+            book: Vec::new(),
+            sheets: Vec::new(),
+            sheet_at: 0,
+            file_name,
+            error: None,
+            preview: Default::default(),
+            fresh: true,
+        }
+    }
+
+    /// Column names for the current read format; resets the per-column choices when it changes.
+    fn refresh_names(&mut self) {
+        if self.names_for == Some(self.from) {
+            return;
+        }
+        self.names_for = Some(self.from);
+        let head: String = self.text.lines().next().unwrap_or("").to_owned();
+        self.names = csvtools::parse(&head, self.from).map(|t| csvtools::names(&t, true)).unwrap_or_default();
+        let n = self.names.len();
+        self.on = vec![self.kind == Csv::Columns; n];
+        if matches!(self.kind, Csv::Trim) {
+            self.on = vec![true; n];
+        }
+        if self.kind == Csv::Sql {
+            self.on = vec![false; n];
+            if let Some(first) = self.on.first_mut() {
+                *first = true;
+            }
+        }
+        if self.kind == Csv::Columns {
+            self.on = vec![true; n];
+        }
+        self.order = (0..n).collect();
+        self.quotes = vec![Quote::Keep; n];
+    }
+
+    fn reads(&self) -> bool {
+        !matches!(self.kind, Csv::FromJson | Csv::ExcelIn)
+    }
+
+    /// The first lines of the result, made again only when a setting changed.
+    fn preview(&mut self) -> &[String] {
+        let key = format!("{:?}", ((self.from, self.to, &self.on, &self.order, &self.quotes, self.inside), (&self.table, self.update, self.dialect), (self.flatten, self.arrays, &self.sep, self.unflatten, self.split, self.sheet_at)));
+        if self.preview.0 != key {
+            let whole = matches!(self.kind, Csv::ToJson | Csv::FromJson | Csv::ExcelIn);
+            let result = if whole && self.text.len() > 200_000 && self.kind != Csv::ExcelIn {
+                Err("The text is too large for a preview".to_owned())
+            } else {
+                let sample = if whole { self.text.clone() } else { first_lines(&self.text, 4) };
+                self.run(&sample)
+            };
+            let lines = match result {
+                Ok((Output::Replace(t) | Output::New(t, _), _)) => t.lines().take(4).map(|l| l.chars().take(90).collect()).collect(),
+                Ok(_) => Vec::new(),
+                Err(e) => vec![e],
+            };
+            self.preview = (key, lines);
+        }
+        &self.preview.1
+    }
+
+    /// Run the command on `text` (the snapshot, or a sample of it for the preview).
+    pub(super) fn run(&self, text: &str) -> Result<(Output, String), String> {
+        let table = |text: &str| csvtools::parse(text, self.from).map_err(|e| format!("Line {}: {}", e.line, e.what));
+        let lines = |v: Vec<String>| v.join("\n");
+        Ok(match self.kind {
+            Csv::Convert => (Output::Replace(csvtools::convert(text, self.from, self.to).map_err(|e| format!("Line {}: {}", e.line, e.what))?), "Format changed".into()),
+            Csv::Trim => {
+                let mut t = table(text)?;
+                let n = csvtools::trim(&mut t, &self.on, self.inside);
+                (Output::Replace(csvtools::write(&t, self.from)), format!("{n} fields trimmed"))
+            }
+            Csv::Quotes => (Output::Replace(csvtools::write_with(&table(text)?, self.from, &self.quotes)), "Quotes changed".into()),
+            Csv::Columns => {
+                let order: Vec<usize> = self.order.iter().copied().filter(|&i| self.on.get(i).copied().unwrap_or(false)).collect();
+                if order.is_empty() {
+                    return Err("Keep at least one column".into());
+                }
+                (Output::Replace(csvtools::write(&csvtools::arrange(&table(text)?, &order)?, self.from)), "Columns arranged".into())
+            }
+            Csv::Sql => {
+                let t = table(text)?;
+                let out = if self.update { csvtools::sql_update(&t, &self.table, &self.on, self.dialect)? } else { csvtools::sql_insert(&t, &self.table, self.dialect)? };
+                let n = out.len();
+                (Output::New(lines(out), "SQL"), format!("{n} lines"))
+            }
+            Csv::ToJson => {
+                let o = csvjson::ToJson { unflatten: self.unflatten, split: self.split.then(|| self.sep.clone()) };
+                (Output::New(csvjson::to_json(&table(text)?, &o)?, "JSON"), "JSON made".into())
+            }
+            Csv::FromJson => {
+                let arrays = match self.arrays {
+                    1 if !self.sep.is_empty() => Arrays::Join(self.sep.clone()),
+                    1 => return Err("Enter the text that separates the values".into()),
+                    2 => Arrays::Rows,
+                    _ => Arrays::Json,
+                };
+                let t = csvjson::to_table(text, &csvjson::ToCsv { flatten: self.flatten, arrays }, self.to)?;
+                let n = t.rows.len() - 1;
+                (Output::New(csvtools::write(&t, self.to), LANGUAGE), format!("{n} records"))
+            }
+            Csv::ExcelOut => (Output::File(xlsx::write(&table(text)?, &self.sheet, self.bold)?), "Excel file written".into()),
+            Csv::ExcelIn => {
+                let rows = xlsx::read_sheet(&self.book, self.sheet_at)?;
+                let n = rows.len();
+                (Output::New(csvtools::write(&xlsx::sheet_to_table(&rows), self.to), LANGUAGE), format!("{n} rows"))
+            }
+            Csv::Check => return Err("Nothing to run".into()),
+        })
+    }
+}
+
+fn first_lines(text: &str, n: usize) -> String {
+    text.lines().take(n).collect::<Vec<_>>().join("\n")
+}
+
+/// Delimiter and quote character as radio buttons.
+fn format_choice(ui: &mut egui::Ui, label: &str, f: &mut Format) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        for (c, name) in DELIMS {
+            ui.radio_value(&mut f.delim, c, name);
+        }
+        ui.separator();
+        for (c, name) in QUOTES {
+            ui.radio_value(&mut f.quote, c, name);
+        }
+    });
+}
+
+fn all_none(ui: &mut egui::Ui, on: &mut [bool]) {
+    ui.horizontal(|ui| {
+        if ui.small_button("All").clicked() {
+            on.fill(true);
+        }
+        if ui.small_button("None").clicked() {
+            on.fill(false);
+        }
+    });
+}
+
+fn quote_label(q: Quote) -> &'static str {
+    match q {
+        Quote::Keep => "As it is",
+        Quote::Always => "Quoted",
+        Quote::Needed => "Not quoted",
+    }
+}
+
+fn dialog_title(k: Csv) -> &'static str {
+    match k {
+        Csv::Convert => "Change Delimiter and Quote Character",
+        Csv::Trim => "Trim Columns",
+        Csv::Quotes => "Quote Columns On or Off",
+        Csv::Columns => "Move and Remove Columns",
+        Csv::Sql => "CSV to SQL",
+        Csv::ToJson => "CSV to JSON",
+        Csv::FromJson => "JSON to CSV",
+        Csv::ExcelOut => "Export to Excel",
+        Csv::ExcelIn => "Import from Excel",
+        Csv::Check => "Check",
+    }
+}
+
+impl App {
+    pub(super) fn active_is_csv(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(|t| t.view.syntax.language().is_some_and(|i| crate::core::highlight::LANGS[i].name == LANGUAGE))
+    }
+
+    /// Run a CSV command: the selection, else the whole document, is what it works on.
+    pub(super) fn csv_action(&mut self, cmd: Csv, ctx: &egui::Context) {
+        ctx.request_repaint();
+        if matches!(cmd, Csv::Convert | Csv::Trim | Csv::Quotes | Csv::Columns) && self.preview_mode(ctx) == "preview" {
+            return self.say(crate::ui::keys("Switch to the source to edit (Ctrl+Shift+U)"));
+        }
+        let Some(text) = self.selection_or_all() else { return };
+        let selected = self.tabs.get(self.active).is_some_and(|t| !t.view.editor.sel.is_empty());
+        if cmd == Csv::Check {
+            let f = csvtools::detect(&text);
+            return match csvtools::check(&text, f) {
+                None => self.say("Every line has the same number of fields"),
+                Some((line, what)) => {
+                    let at = self.tabs.get(self.active).map_or(0, |t| {
+                        let e = &t.view.editor;
+                        let base = if selected { e.selected_lines().0 } else { 0 };
+                        e.line_start((base + line - 1).min(e.line_count() - 1))
+                    });
+                    self.go_to_char(at);
+                    self.say(format!("Line {line}: {what}"));
+                }
+            };
+        }
+        if text.trim().is_empty() && cmd != Csv::ExcelIn {
+            return self.say("There is no text to work on");
+        }
+        let file_name = self.tabs.get(self.active).map(Tab::name).unwrap_or_default();
+        let mut st = State::new(cmd, text, self.dialect(self.active), file_name);
+        if cmd == Csv::ExcelIn {
+            let mut d = rfd::FileDialog::new().set_title("Import Excel File").add_filter("Excel", &["xlsx", "xlsm"]);
+            if let Some(dir) = self.tabs.get(self.active).and_then(|t| t.path.as_deref()).and_then(Path::parent) {
+                d = d.set_directory(dir);
+            }
+            let Some(path) = d.pick_file() else { return };
+            if let Err(why) = self.load_book(&mut st, &path) {
+                return self.fail(why);
+            }
+        }
+        if cmd == Csv::FromJson {
+            st.to = Format::default();
+        }
+        self.dialog = Some(Dialog::Csv(Box::new(st)));
+    }
+
+    /// Read a workbook into the dialog state.
+    fn load_book(&mut self, st: &mut State, path: &Path) -> Result<(), String> {
+        st.book = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        st.sheets = xlsx::sheets(&st.book)?;
+        Ok(())
+    }
+
+    /// Apply the result of a command.
+    fn csv_apply(&mut self, st: &State) -> Result<(), String> {
+        let (out, note) = st.run(&st.text)?;
+        match out {
+            Output::Replace(new) => {
+                let tail = if st.text.ends_with('\n') { "\n" } else { "" };
+                let eol = self.tabs.get(self.active).map_or("\n", |t| t.view.editor.doc.meta.eol.as_str());
+                let new = format!("{new}{tail}").replace('\n', eol);
+                if new == st.text.replace("\r\n", "\n").replace('\n', eol) {
+                    return Err("Nothing to change here".into());
+                }
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    let e = &mut t.view.editor;
+                    if e.sel.is_empty() {
+                        e.select_range(0, e.len());
+                    }
+                    e.insert(&new);
+                    t.view.follow_caret = true;
+                    t.view.want_focus = true;
+                }
+            }
+            Output::New(text, language) => self.open_result(&text, language),
+            Output::File(bytes) => {
+                let stem = st.file_name.rsplit_once('.').map_or(st.file_name.as_str(), |(s, _)| s);
+                let mut d = rfd::FileDialog::new().set_title("Export to Excel").add_filter("Excel", &["xlsx"]).set_file_name(format!("{stem}.xlsx"));
+                if let Some(dir) = self.tabs.get(self.active).and_then(|t| t.path.as_deref()).and_then(Path::parent) {
+                    d = d.set_directory(dir);
+                }
+                let Some(path) = d.save_file() else { return Err(String::new()) };
+                std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                self.say(format!("Saved {}", path.display()));
+                return Ok(());
+            }
+        }
+        self.say(note);
+        Ok(())
+    }
+
+    pub(super) fn csv_dialog(&mut self, ctx: &egui::Context, mut st: Box<State>) {
+        st.refresh_names();
+        let (mut ok, mut cancel) = (false, false);
+        let red = egui::Color32::from_rgb(220, 90, 90);
+        egui::Window::new(dialog_title(st.kind)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            if st.reads() {
+                format_choice(ui, "Text is:", &mut st.from);
+                ui.weak("Delimiter and quote character were detected from the first lines.");
+            }
+            let n = st.names.len();
+            match st.kind {
+                Csv::Convert => {
+                    format_choice(ui, "Write as:", &mut st.to);
+                }
+                Csv::Trim => {
+                    ui.label("Remove spaces, tabs and invisible characters at the start and end of the fields of:");
+                    let st = &mut *st;
+                    all_none(ui, &mut st.on);
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for (i, name) in st.names.iter().enumerate() {
+                            ui.checkbox(&mut st.on[i], name);
+                        }
+                    });
+                    ui.checkbox(&mut st.inside, "Also remove invisible characters inside the fields");
+                }
+                Csv::Quotes => {
+                    ui.label("Surrounding quote characters of each column:");
+                    let st = &mut *st;
+                    ui.horizontal(|ui| {
+                        if ui.small_button("All quoted").clicked() {
+                            st.quotes.fill(Quote::Always);
+                        }
+                        if ui.small_button("Quotes off").clicked() {
+                            st.quotes.fill(Quote::Needed);
+                        }
+                        if ui.small_button("As it is").clicked() {
+                            st.quotes.fill(Quote::Keep);
+                        }
+                    });
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for (i, name) in st.names.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt(("csvq", i)).width(110.0).selected_text(quote_label(st.quotes[i])).show_ui(ui, |ui| {
+                                    for q in [Quote::Keep, Quote::Always, Quote::Needed] {
+                                        ui.selectable_value(&mut st.quotes[i], q, quote_label(q));
+                                    }
+                                });
+                                ui.label(name);
+                            });
+                        }
+                    });
+                    ui.weak("Not quoted: only where the text holds the delimiter, a quote or a line break.");
+                }
+                Csv::Columns => {
+                    ui.label("Order of the columns; untick to remove a column:");
+                    let st = &mut *st;
+                    let mut swap = None;
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for pos in 0..st.order.len() {
+                            let col = st.order[pos];
+                            ui.horizontal(|ui| {
+                                ui.add_enabled_ui(pos > 0, |ui| {
+                                    if ui.small_button("\u{25b2}").on_hover_text("Move up").clicked() {
+                                        swap = Some((pos - 1, pos));
+                                    }
+                                });
+                                ui.add_enabled_ui(pos + 1 < n, |ui| {
+                                    if ui.small_button("\u{25bc}").on_hover_text("Move down").clicked() {
+                                        swap = Some((pos, pos + 1));
+                                    }
+                                });
+                                ui.checkbox(&mut st.on[col], &st.names[col]);
+                            });
+                        }
+                    });
+                    if let Some((a, b)) = swap {
+                        st.order.swap(a, b);
+                    }
+                }
+                Csv::Sql => {
+                    let st = &mut *st;
+                    ui.label("The first line names the columns.");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut st.update, false, "INSERT");
+                        ui.radio_value(&mut st.update, true, "UPDATE");
+                        ui.separator();
+                        egui::ComboBox::from_id_salt("csvdialect").selected_text(st.dialect.name()).show_ui(ui, |ui| {
+                            for d in DIALECTS {
+                                ui.selectable_value(&mut st.dialect, d, d.name());
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Table name:");
+                        let r = ui.add(egui::TextEdit::singleline(&mut st.table).desired_width(240.0));
+                        if st.fresh {
+                            r.request_focus();
+                        }
+                    });
+                    if st.update {
+                        ui.label("Key columns (WHERE); all others are set:");
+                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                            for (i, name) in st.names.iter().enumerate() {
+                                ui.checkbox(&mut st.on[i], name);
+                            }
+                        });
+                    }
+                    ui.weak("Empty fields and NULL become NULL; a column of plain numbers is written without quotes.");
+                }
+                Csv::ToJson => {
+                    ui.checkbox(&mut st.unflatten, "Columns named a.b become nested objects");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut st.split, "Fields that hold");
+                        ui.add_enabled(st.split, egui::TextEdit::singleline(&mut st.sep).desired_width(50.0));
+                        ui.label("become arrays (the whole column)");
+                    });
+                }
+                Csv::FromJson => {
+                    ui.checkbox(&mut st.flatten, "Nested objects become columns named outer.inner");
+                    ui.label("Arrays inside an object:");
+                    ui.radio_value(&mut st.arrays, 0, "JSON text in one field");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut st.arrays, 1, "All values in one field, separated by");
+                        ui.add_enabled(st.arrays == 1, egui::TextEdit::singleline(&mut st.sep).desired_width(50.0));
+                    });
+                    ui.radio_value(&mut st.arrays, 2, "One line per element (the other fields repeat)");
+                    format_choice(ui, "Write as:", &mut st.to);
+                }
+                Csv::ExcelOut => {
+                    ui.horizontal(|ui| {
+                        ui.label("Sheet name:");
+                        let r = ui.add(egui::TextEdit::singleline(&mut st.sheet).desired_width(200.0));
+                        if st.fresh {
+                            r.request_focus();
+                        }
+                    });
+                    ui.checkbox(&mut st.bold, "First line is the header (bold)");
+                    ui.weak("Bare numbers become numbers; quoted fields and leading zeros stay text.");
+                }
+                Csv::ExcelIn => {
+                    let st = &mut *st;
+                    ui.horizontal(|ui| {
+                        ui.label("Sheet:");
+                        egui::ComboBox::from_id_salt("csvsheet").selected_text(st.sheets.get(st.sheet_at).cloned().unwrap_or_default()).show_ui(ui, |ui| {
+                            for (i, name) in st.sheets.iter().enumerate() {
+                                ui.selectable_value(&mut st.sheet_at, i, name);
+                            }
+                        });
+                    });
+                    format_choice(ui, "Write as:", &mut st.to);
+                    ui.weak("Dates come as the serial numbers Excel stores; formulas as their last result.");
+                }
+                Csv::Check => {}
+            }
+            if st.kind != Csv::ExcelOut {
+                ui.separator();
+                ui.label("Preview:");
+                for l in st.preview() {
+                    ui.monospace(l);
+                }
+            }
+            if let Some(e) = &st.error {
+                ui.colored_label(red, e);
+            }
+            ui.horizontal(|ui| {
+                let button = ui.button("OK");
+                // Focus leaves the editor, so Enter confirms here and does not type a line break.
+                if st.fresh && !matches!(st.kind, Csv::Sql | Csv::ExcelOut) {
+                    button.request_focus();
+                }
+                ok = button.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            });
+        });
+        st.fresh = false;
+        if cancel {
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.view.want_focus = true;
+            }
+            return;
+        }
+        if ok {
+            match self.csv_apply(&st) {
+                Ok(()) => {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.view.want_focus = true;
+                    }
+                    return;
+                }
+                Err(why) if why.is_empty() => {}
+                Err(why) => st.error = Some(why),
+            }
+        }
+        self.dialog = Some(Dialog::Csv(st));
+    }
+
+    pub(super) fn csv_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(260.0);
+        let mut chosen = None;
+        for (cmd, label, _) in CSV_COMMANDS {
+            if starts_group(*cmd) {
+                ui.separator();
+            }
+            if ui.add(mi(label, "")).clicked() {
+                chosen = Some(*cmd);
+            }
+        }
+        ui.label(egui::RichText::new("Selection, or everything if nothing is selected").weak().small());
+        if let Some(cmd) = chosen {
+            ui.close_menu();
+            let ctx = ui.ctx().clone();
+            self.csv_action(cmd, &ctx);
+        }
+    }
+
+    /// The bar under the menu for CSV and TSV documents.
+    pub(super) fn csv_bar(&mut self, ctx: &egui::Context) {
+        if !self.active_is_csv() {
+            return;
+        }
+        let mut chosen = None;
+        egui::TopBottomPanel::top("csv_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(6.0, 1.0))).show(ctx, |ui| {
+            egui::ScrollArea::horizontal().id_salt("csv_scroll").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (cmd, label, short) in CSV_COMMANDS {
+                        if starts_group(*cmd) {
+                            ui.separator();
+                        }
+                        if ui.add(egui::Button::new(*short).frame(false).min_size(egui::vec2(28.0, 24.0))).on_hover_text(*label).clicked() {
+                            chosen = Some(*cmd);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(cmd) = chosen {
+            self.csv_action(cmd, ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(kind: Csv, text: &str) -> State {
+        let mut st = State::new(kind, text.to_owned(), Dialect::TSql, "a.csv".into());
+        st.refresh_names();
+        st
+    }
+
+    fn replaced(st: &State, text: &str) -> String {
+        match st.run(text).unwrap().0 {
+            Output::Replace(t) | Output::New(t, _) => t,
+            Output::File(_) => panic!("a file"),
+        }
+    }
+
+    #[test]
+    fn columns_move_and_go() {
+        let mut st = state(Csv::Columns, "a,b,c\n1,2,3");
+        st.order = vec![2, 0, 1];
+        st.on[1] = false;
+        assert_eq!(replaced(&st, &st.text), "c,a\n3,1");
+        st.on.fill(false);
+        assert!(st.run("a").is_err());
+    }
+
+    #[test]
+    fn quotes_on_and_off_per_column() {
+        let mut st = state(Csv::Quotes, "a,b\n\"1\",x");
+        st.quotes = vec![Quote::Needed, Quote::Always];
+        assert_eq!(replaced(&st, &st.text), "a,\"b\"\n1,\"x\"");
+    }
+
+    #[test]
+    fn trim_respects_the_chosen_columns() {
+        let mut st = state(Csv::Trim, " a , b \n x , y ");
+        st.on = vec![true, false];
+        assert_eq!(replaced(&st, &st.text), "a, b \nx, y ");
+    }
+
+    #[test]
+    fn sql_update_uses_the_key_columns() {
+        let mut st = state(Csv::Sql, "id,name\n1,Ann");
+        st.update = true;
+        st.table = "people".into();
+        assert_eq!(replaced(&st, &st.text), "UPDATE people SET name = 'Ann' WHERE id = 1;");
+        st.on = vec![false, false];
+        assert!(st.run(&st.text).unwrap_err().contains("key"));
+    }
+
+    #[test]
+    fn json_with_arrays_as_rows_and_back() {
+        let mut st = state(Csv::FromJson, "");
+        st.arrays = 2;
+        let csv = replaced(&st, r#"[{"id":1,"t":["a","b"]}]"#);
+        assert_eq!(csv, "id,t\n1,a\n1,b");
+        st.arrays = 1;
+        st.sep = ";".into();
+        assert_eq!(replaced(&st, r#"[{"id":1,"t":["a","b"]}]"#), "id,t\n1,a;b");
+        let mut st = state(Csv::ToJson, "id,t\n1,a;b");
+        st.split = true;
+        st.sep = ";".into();
+        assert_eq!(crate::core::jsontools::minify(&replaced(&st, &st.text)).unwrap(), r#"[{"id":1,"t":["a","b"]}]"#);
+    }
+
+    #[test]
+    fn excel_export_and_import_keep_the_format() {
+        let st = state(Csv::ExcelOut, "id;name\n1;\"007\"");
+        let Output::File(bytes) = st.run(&st.text).unwrap().0 else { panic!("no file") };
+        let mut back = state(Csv::ExcelIn, "");
+        back.book = bytes;
+        back.sheets = xlsx::sheets(&back.book).unwrap();
+        back.to = Format { delim: '\t', quote: '\'' };
+        assert_eq!(replaced(&back, ""), "id\tname\n1\t'007'");
+    }
+}
