@@ -149,10 +149,12 @@ impl Drop for Search {
     }
 }
 
-fn run(q: &Query, p: &Progress, cancel: &AtomicBool, tx: &mpsc::Sender<Hit>, wake: &dyn Fn()) {
-    let needle = q.text.trim().to_lowercase();
-    let mut stack = vec![q.folder.clone()];
-    let mut hits = 0usize;
+/// Visit the files of `folder` (and its subfolders when asked) in name order, one folder at a
+/// time. `visit` gets the path and the file name and returns false to end the walk. Counts files,
+/// folders and unreadable folders in `p`, honours `cancel` and the `MAX_FILES` limit, never enters
+/// `SKIP_DIRS` and never follows linked folders.
+pub(crate) fn walk(folder: &Path, subfolders: bool, p: &Progress, cancel: &AtomicBool, wake: &dyn Fn(), visit: &mut dyn FnMut(PathBuf, &str) -> bool) {
+    let mut stack = vec![folder.to_path_buf()];
     let mut last_wake = std::time::Instant::now();
     while let Some(dir) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -176,7 +178,7 @@ fn run(q: &Query, p: &Progress, cancel: &AtomicBool, tx: &mpsc::Sender<Hit>, wak
             let path = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
             if kind.is_dir() {
-                if q.subfolders && !SKIP_DIRS.contains(&name.as_str()) {
+                if subfolders && !SKIP_DIRS.contains(&name.as_str()) {
                     subdirs.push(path);
                 }
                 continue;
@@ -186,23 +188,8 @@ fn run(q: &Query, p: &Progress, cancel: &AtomicBool, tx: &mpsc::Sender<Hit>, wak
                 p.limited.store(true, Ordering::Relaxed);
                 return;
             }
-            let found: Vec<Hit> = if q.contents {
-                if needle.is_empty() { Vec::new() } else { content_hits(&path, &needle, p) }
-            } else {
-                let rel = path.strip_prefix(&q.folder).map_or_else(|_| name.clone(), |r| r.to_string_lossy().into_owned());
-                // The name counts most; the folder path can still match.
-                let s = score(&needle, &name).map(|s| s + 20).or_else(|| score(&needle, &rel));
-                s.map(|score| Hit { path, line: None, snippet: String::new(), score }).into_iter().collect()
-            };
-            for h in found {
-                hits += 1;
-                if tx.send(h).is_err() {
-                    return;
-                }
-                if hits >= MAX_HITS {
-                    p.limited.store(true, Ordering::Relaxed);
-                    return;
-                }
+            if !visit(path, &name) {
+                return;
             }
             if last_wake.elapsed().as_millis() > 100 {
                 last_wake = std::time::Instant::now();
@@ -213,6 +200,32 @@ fn run(q: &Query, p: &Progress, cancel: &AtomicBool, tx: &mpsc::Sender<Hit>, wak
         subdirs.sort();
         stack.extend(subdirs.into_iter().rev());
     }
+}
+
+fn run(q: &Query, p: &Progress, cancel: &AtomicBool, tx: &mpsc::Sender<Hit>, wake: &dyn Fn()) {
+    let needle = q.text.trim().to_lowercase();
+    let mut hits = 0usize;
+    walk(&q.folder, q.subfolders, p, cancel, wake, &mut |path, name| {
+        let found: Vec<Hit> = if q.contents {
+            if needle.is_empty() { Vec::new() } else { content_hits(&path, &needle, p) }
+        } else {
+            let rel = path.strip_prefix(&q.folder).map_or_else(|_| name.to_owned(), |r| r.to_string_lossy().into_owned());
+            // The name counts most; the folder path can still match.
+            let s = score(&needle, name).map(|s| s + 20).or_else(|| score(&needle, &rel));
+            s.map(|score| Hit { path, line: None, snippet: String::new(), score }).into_iter().collect()
+        };
+        for h in found {
+            hits += 1;
+            if tx.send(h).is_err() {
+                return false;
+            }
+            if hits >= MAX_HITS {
+                p.limited.store(true, Ordering::Relaxed);
+                return false;
+            }
+        }
+        true
+    });
 }
 
 /// Lines of a text file that contain `needle` (lower case); binary and huge files are skipped.

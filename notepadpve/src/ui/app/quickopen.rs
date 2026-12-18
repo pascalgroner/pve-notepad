@@ -87,7 +87,7 @@ fn folder_label(p: &Path) -> String {
 }
 
 /// The end of a long path, so the part that tells folders apart stays visible.
-fn path_tail(p: &str, max: usize) -> String {
+pub(super) fn path_tail(p: &str, max: usize) -> String {
     let n = p.chars().count();
     if n <= max { p.to_owned() } else { format!("…{}", p.chars().skip(n - max + 1).collect::<String>()) }
 }
@@ -216,7 +216,7 @@ impl App {
     }
 
     /// Open a file (at a 1-based line) and leave the editor there.
-    fn open_at(&mut self, ctx: &egui::Context, path: &Path, line: Option<usize>) {
+    pub(super) fn open_at(&mut self, ctx: &egui::Context, path: &Path, line: Option<usize>) {
         self.open_paths(ctx, vec![path.to_path_buf()]);
         let Some(line) = line else { return };
         if let Some(t) = self.tabs.iter_mut().find(|t| t.path.as_deref().is_some_and(|p| same_file(p, path))) {

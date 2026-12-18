@@ -11,6 +11,7 @@ use eframe::egui::{self, Key, Modifiers};
 use encoding_rs::Encoding;
 
 mod about;
+mod grep;
 mod markdown;
 mod quickopen;
 mod tools;
@@ -236,6 +237,8 @@ pub struct App {
     problems_open: bool,
     /// Quick Open (Ctrl+P) while it is open.
     quick: Option<quickopen::QuickOpen>,
+    /// Find in Files panel (Ctrl+Shift+H).
+    grep: grep::GrepUi,
 }
 
 fn to_ms(t: SystemTime) -> i64 {
@@ -422,6 +425,7 @@ impl App {
             about: None,
             problems_open: false,
             quick: None,
+            grep: grep::GrepUi::default(),
         };
         let _ = DEFAULT_ENCODING.set(opts.settings.encoding());
         app.reload_themes();
@@ -1483,6 +1487,7 @@ impl App {
         let c = Modifiers::COMMAND;
         let (mut find, mut repl, mut next, mut prev, mut sel_next, mut sel_prev, mut goto, mut copy_add, mut modify, mut align) = (false, false, false, false, false, false, false, false, false, false);
         let mut column = false;
+        let mut grep_key = false;
         let mut wrap_key = false;
         let (mut fold_key, mut fold_all_key) = (false, false);
         let mut comment_key = false;
@@ -1492,6 +1497,7 @@ impl App {
             // Longest modifier set first (see handle_shortcuts).
             let ca = c | Modifiers::ALT;
             let mac = crate::ui::MAC;
+            grep_key = i.consume_key(c | Modifiers::SHIFT, Key::H);
             fold_all_key = i.consume_key(if mac { ca | Modifiers::SHIFT } else { ca }, Key::F);
             repl = if mac { i.consume_key(ca, Key::F) } else { i.consume_key(c, Key::H) };
             find = i.consume_key(c, Key::F);
@@ -1528,6 +1534,9 @@ impl App {
         });
         if copy_add {
             self.copy_add(ctx);
+        }
+        if grep_key {
+            self.open_grep(false);
         }
         if modify {
             self.dialog = Some(Dialog::ModifyLines { prefix: String::new(), append: String::new(), fresh: true });
@@ -1791,6 +1800,10 @@ impl App {
                     }
                     if ui.add(mi("Replace…", "Ctrl+H")).clicked() {
                         self.find.open_panel(&t.view, true);
+                        ui.close_menu();
+                    }
+                    if ui.add(mi("Find in Files…", "Ctrl+Shift+H")).clicked() {
+                        self.grep.want = Some(false); // the menu holds the tab; the panel opens in this frame
                         ui.close_menu();
                     }
                     if ui.add(mi("Find Next", "F3")).clicked() {
@@ -3340,6 +3353,7 @@ impl App {
         }
         self.status_bar(ctx);
         self.problems_panel(ctx);
+        self.grep_panel(ctx);
 
         let a = self.active.min(self.tabs.len() - 1);
         let mode = self.preview_mode(ctx);

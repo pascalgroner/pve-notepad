@@ -5,7 +5,9 @@
 A small, fast text editor for Windows, macOS and Linux. One executable, instant start, huge files, no lost work,
 and first-class Markdown. Free and open source (MIT).
 
-> Status: version 0.9.x, the road to 1.0. Windows x64 is the most tested platform; macOS and Linux are built by CI and little tried by hand. The 32-bit and ARM builds are untested and may need rework.
+**[Download the latest release](https://github.com/pascalgroner/pve-notepad/releases/latest)** for Windows, macOS or Linux, or see [all releases](https://github.com/pascalgroner/pve-notepad/releases).
+
+> Status: version 0.9.x, the road to 1.0. Latest release: [0.9.68](https://github.com/pascalgroner/pve-notepad/releases/tag/v0.9.68); Find in Files is in the source and comes with the next release. Windows x64 is the most tested platform; macOS and Linux are built by CI and little tried by hand. The 32-bit and ARM builds are untested and may need rework.
 
 ## Why
 
@@ -14,15 +16,21 @@ and first-class Markdown. Free and open source (MIT).
 - **Fast.** Virtualised view on a rope buffer: a 100 MB file opens in about a second and scrolls smoothly; idle CPU is near zero.
 - **Markdown at its best.** Formatting bar, shortcuts, smart lists and tables, reference links, footnotes, lint with quick fixes, live preview beside the source.
 - **SQL and clean-up.** Turn lines into quoted lists, `IN` values or `INSERT` rows for seven dialects, and convert scripts between T-SQL and PostgreSQL; trim lines and normalise spaces, quotes and dashes in any file.
+- **Find in Files** (next release). Search a folder or the open tabs, see every match, preview each replacement before Replace All.
+- **Tabs.** Pin, drag to reorder, reopen closed ones, pick from a list when they do not all fit.
 - **Quick Open.** `Ctrl+P` finds files by name or by their text, with favourite and recent folders; slow searches show progress and can be stopped.
 - **Power tools.** Column mode, sort, align, wrap, modify lines, regex search and replace, bookmarks, folding, 30 languages with highlighting, log file colouring, command palette.
 - **Portable.** Settings, log and backups sit next to the program when its folder is writable.
 
 ## Download
 
-Get the archive for your system from the [latest release](https://github.com/pascalgroner/pve-notepad/releases/latest)
-(Windows x64/x86/ARM64, macOS universal, Linux x64/x86/ARM64), unpack it and run `notepadpve`. Each release lists
-SHA256 checksums. Details and first-start notes for macOS and Linux: [docs/DOWNLOADS.md](docs/DOWNLOADS.md).
+Get your system's file from the [latest release](https://github.com/pascalgroner/pve-notepad/releases/latest):
+
+- **Windows** (x64, x86, ARM64): installer `...-setup.exe` or portable `.zip`
+- **macOS** (Intel and Apple silicon): disk image `.dmg` or `.zip`
+- **Linux** (x64, x86, ARM64): `.tar.gz`
+
+Each release lists SHA256 checksums. Install steps and first-start notes: [docs/DOWNLOADS.md](docs/DOWNLOADS.md).
 
 ## Quick start
 
@@ -32,6 +40,7 @@ SHA256 checksums. Details and first-start notes for macOS and Linux: [docs/DOWNL
 | Command palette | `Ctrl+Shift+P` |
 | All shortcuts | `F1` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` (plain, backslash escapes, regular expressions) |
+| Find / replace in files | `Ctrl+Shift+H` (a folder or the open tabs, preview before replacing; next release) |
 | Column mode | `Alt+C` or `Alt+drag` |
 | Markdown preview: beside the source / alone | `Ctrl+Shift+M` / `Ctrl+Shift+U` |
 | Markdown formatting | bar below the menu, or `Ctrl+B`, `Ctrl+I`, `Ctrl+K`, `Ctrl+1..6` |

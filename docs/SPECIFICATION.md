@@ -9,6 +9,7 @@ Key names here use `Ctrl`; on macOS read `Cmd` (and `Option` for `Alt`), and the
 | Command | Windows / Linux | macOS | Why |
 | --- | --- | --- | --- |
 | Replace | Ctrl+H | Cmd+Option+F | Cmd+H hides the app |
+| Find in Files | Ctrl+Shift+H | Cmd+Shift+H | |
 | Toggle all folds | Ctrl+Alt+F | Cmd+Option+Shift+F | taken by Replace |
 | Go to line | Ctrl+G | Cmd+L | Cmd+G finds again |
 | Find next / previous | F3 / Shift+F3 | Cmd+G / Cmd+Shift+G (F3 works too) | platform habit |
@@ -53,6 +54,7 @@ changes; a panic inside one frame is caught, logged and the app continues (unsav
 - **FIL-10 Quick Open.** Ctrl+P (File menu, palette) opens a compact panel beside the system dialog (Ctrl+O, also reached with "Browse..."). It searches one folder, at first the current file's: by file name (fuzzy, the name counts more than the path) or, with "Text in files", by the text inside the files (case ignored; binary files and files over 20 MB skipped; results show file, line and the line's text). "Include subfolders" sits beside the field. Both options are remembered. An empty field shows the recent files first. `name:12` opens at line 12 (name search only; in a text search the colon and number are part of the text); a typed path (`D:\work\`, `..\`, `~/`) switches the folder, a partly typed one (`reports/inv`) lists the matches in that folder, and Tab completes it; in a text search everything typed is text. Enter opens, Ctrl+Enter opens and keeps the panel, Esc stops a running search, then closes.
 - **FIL-11 Favourite and recent folders.** A star on the folder line, and on each result row for the folder that holds the file, adds or removes a favourite (at most 30, kept in the settings); favourites show as a row of folder names, Alt+1..9 switch to them, a missing one is greyed, and a recent file that is gone stays listed, marked "not found". Whether they exist is asked in the background, one drive or share at a time on its own thread, so an offline share never freezes the window. The last 20 files and their folders are kept (opening or saving). File > Open Recent lists recent files, favourite folders and recent folders (a folder opens the system dialog there) and can clear the list.
 - **FIL-12 Search progress.** The search runs on its own thread and shows what it is doing: files and folders so far, the folder being read, a Stop button (Esc). The result line tells found and searched files, unreadable folders, stop and limit (50 000 files or 2 000 results). A search stopped while an unreachable share does not answer ends when the system call returns. It never enters `.git`, `node_modules`, `target` and similar, and does not follow linked folders (no loops). With nothing found in one folder it offers "Include subfolders".
+- **FIL-13 Find in Files.** Ctrl+Shift+H (Cmd+Shift+H on macOS; Edit menu, palette: "Find in Files…" and "Replace in Files…") opens a panel at the bottom with the options of the Find panel (match case, whole word, plain / backslash escapes / regular expression) and, behind the "Replace" toggle, a replacement field. A one-line selection prefills it. Scope: a **folder** (the current file's, "Change…" to pick one; "Subfolders"; a file filter such as `*.rs, *.md, !*.min.js` with `*` and `?`, case ignored, `!` excludes) or the **open tabs** (their unsaved text). Enter or "Find All" searches; a folder search runs on its own thread with the limits and skipped folders of FIL-12 and a Stop button. Binary files and files over 20 MB are skipped. Results are grouped by file, one row per match with its line number, the match marked, and, when a replacement is entered, the text it would become shown after it; a click opens the file or tab at the line. Each file has a tick; **Replace All (n)** replaces in the ticked files after one more question, then reports "Replaced n matches in m files" and lists every file it could not change. A file that is open in a tab is changed in the tab (one undo step, not saved); any other file is rewritten atomically with its own encoding, byte order mark and line endings, and is left alone, with the reason named, when it changed since the search, is not valid in its encoding, or cannot hold the new text in its encoding. At most 2 000 matches are listed, 500 per file; Esc in the search field closes the panel.
 
 ## 3. Tabs, session and hot exit (TAB)
 
@@ -217,7 +219,7 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | R-4 | Follow link (Ctrl+click) to URLs, files and definitions; convert inline link to reference link and back | |
 | R-5 | Insert-table size picker; add/remove column left; column alignment cycling | |
 | R-6 | Hover text for squiggles; lint rule configuration | |
-| R-7 | Find in all open tabs; find and replace in files | |
+| R-7 | Find in all open tabs; find and replace in files | done (FIL-13) |
 | R-8 | Rebindable shortcuts, conflict view; save policy for line endings; backup copy on save | |
 | R-9 | macOS app bundle with document types and Open With; Linux desktop entry and AppImage; signed Windows installer | |
 | R-10 | Markdown hybrid styled view (live view); the split preview is MD-8 | design in [MARKDOWN-PREVIEW.md](MARKDOWN-PREVIEW.md) |
@@ -226,5 +228,5 @@ The executable is `notepadpve` (`notepadpve.exe`). Exit code 2 for an unusable c
 | R-13 | EditorConfig, spell check, snippets, symbol outline | |
 | R-14 | Translations; screen-reader support; plug-in API | |
 | R-15 | Script conversion for further dialects and further SQL, text, JSON, XML and CSV tools | [SQL-AND-TEXT-TOOLS.md](SQL-AND-TEXT-TOOLS.md) |
-| R-16 | Quick Open: rename and reorder favourites, favourites in Save As, regular expressions in the text search, replace in files | [QUICK-OPEN.md](QUICK-OPEN.md) |
+| R-16 | Quick Open: rename and reorder favourites, favourites in Save As, regular expressions in the text search (done: Find in Files, FIL-13), replace in files (done, FIL-13) | [QUICK-OPEN.md](QUICK-OPEN.md) |
 | R-17 | Markdown improvements: outline, folding, paste and drop of links and images, completion, preview code colours, more lint rules | tasks MDI-1 to MDI-26 in [MARKDOWN-IMPROVEMENTS.md](MARKDOWN-IMPROVEMENTS.md) |

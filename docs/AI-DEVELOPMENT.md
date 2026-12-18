@@ -48,7 +48,7 @@ Invoke a skill with `/<name>` or let Claude pick it from the task.
 
 1. State the goal in a sentence; Claude makes a short task list and starts.
 2. Every round ends with `cargo test` and `cargo clippy --all-targets` clean, then **one commit per round** with a very short message (the hook raises the build number).
-3. Behaviour changes update `docs/SPECIFICATION.md` and `CHANGELOG.md` in the same round.
+3. Behaviour changes update `docs/SPECIFICATION.md` in the same round and add a changelog fragment in `docs/changes/` ([README](changes/README.md)); `CHANGELOG.md` itself is written at release time.
 4. GUI changes are checked with a real window (screenshot of the app window, never by driving other applications).
 5. Outward-facing steps (creating the public repository, pushing, tagging a release, publishing) are done only on the owner's explicit go-ahead.
 6. Trademark and registration checks start with [TMview](https://www.tmdn.org/tmview) in the browser; no plugin or account is needed.

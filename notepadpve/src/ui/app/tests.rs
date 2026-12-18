@@ -1856,3 +1856,109 @@ fn md9_go_to_heading_is_in_the_palette_and_refuses_other_documents() {
     h.app.open_heading_palette();
     assert!(h.app.palette.is_none() && h.message().contains("Markdown"));
 }
+
+// ---- find in files ----
+
+fn grep_search(h: &mut Harness, folder: &Path, find: &str, replace: &str) {
+    h.app.grep.open = true;
+    h.app.grep.folder = folder.to_path_buf();
+    h.app.grep.subfolders = true;
+    h.app.grep.tabs_only = false;
+    h.app.grep.spec.find = find.into();
+    h.app.grep.spec.replace = replace.into();
+    let ctx = h.ctx.clone();
+    h.app.grep_start(&ctx);
+    wait_for(h, |h| !h.app.grep.running());
+    h.frame(Vec::new()); // the frame that takes the last results and writes the summary
+}
+
+#[test]
+fn fil13_ctrl_shift_h_opens_the_panel_with_the_selection_and_ctrl_h_still_replaces() {
+    let mut h = Harness::with_files(&[("a.txt", b"needle in hay")]);
+    h.key(Key::A, cmd());
+    h.key(Key::H, cmd_shift());
+    assert!(h.app.grep.open && h.app.grep.spec.find == "needle in hay", "{:?}", h.app.grep.spec.find);
+    let s = h.screen();
+    assert!(s.contains("Find in Files") && s.contains("Find All") && s.contains("Open tabs"), "{s}");
+    assert!(!s.contains("Replace with"), "the replace row is hidden until asked for");
+    assert!(palette::commands(&h.app).iter().any(|e| e.name == "Find in Files…" && !e.keys.is_empty()));
+    h.app.grep.open = false;
+    if crate::ui::MAC {
+        h.key(Key::F, cmd() | Modifiers::ALT);
+    } else {
+        h.key(Key::H, cmd());
+    }
+    assert!(h.app.find.open && !h.app.grep.open, "Ctrl+H is Replace, not Find in Files");
+}
+
+#[test]
+fn fil13_search_lists_matches_and_replace_rewrites_only_ticked_closed_files() {
+    let mut h = Harness::with_files(&[("open.txt", b"one foo\ntwo\n")]);
+    fs::write(h.path("closed.txt"), "foo and foo\r\n").unwrap();
+    fs::write(h.path("left.txt"), "foo stays\n").unwrap();
+    let dir = h.dir.clone();
+    grep_search(&mut h, &dir, "foo", "bar");
+    assert_eq!(h.app.grep.found.len(), 4);
+    assert_eq!(h.app.grep.planned(), (4, 3));
+    assert!(h.app.grep.status.contains("4 matches in 3 files"), "{}", h.app.grep.status);
+    let open_hit = h.app.grep.found.iter().find(|f| f.hit.path.ends_with("open.txt")).unwrap();
+    assert!(open_hit.tab.is_some(), "a file open in a tab is recognised");
+    let left = h.app.grep.found.iter().find(|f| f.hit.path.ends_with("left.txt")).unwrap().key();
+    h.app.grep.skipped.insert(left);
+    assert_eq!(h.app.grep.planned(), (3, 2));
+    h.app.grep.replace_row = true;
+    let report = h.app.grep_replace();
+    assert!(report.starts_with("Replaced 3 matches in 2 files"), "{report}");
+    assert_eq!(fs::read(h.path("closed.txt")).unwrap(), b"bar and bar\r\n", "line ending kept");
+    assert_eq!(fs::read(h.path("left.txt")).unwrap(), b"foo stays\n", "unticked file untouched");
+    assert_eq!(fs::read(h.path("open.txt")).unwrap(), b"one foo\ntwo\n", "an open file is changed in its tab, not on disk");
+    assert_eq!(h.text(), "one bar\ntwo\n");
+    assert!(h.app.tabs[0].view.editor.is_dirty());
+    h.app.tabs[0].view.editor.undo();
+    assert_eq!(h.text(), "one foo\ntwo\n", "one undo step");
+    assert!(h.app.grep.found.is_empty(), "the list is cleared: search again to see the rest");
+}
+
+#[test]
+fn fil13_a_file_changed_after_the_search_is_not_overwritten() {
+    let mut h = Harness::with_files(&[("start.txt", b"x")]);
+    fs::write(h.path("f.txt"), "foo").unwrap();
+    let dir = h.dir.clone();
+    grep_search(&mut h, &dir, "foo", "bar");
+    fs::write(h.path("f.txt"), "foo, edited meanwhile").unwrap();
+    let report = h.app.grep_replace();
+    assert!(report.contains("not changed: f.txt: changed since the search"), "{report}");
+    assert_eq!(fs::read(h.path("f.txt")).unwrap(), b"foo, edited meanwhile");
+    assert!(h.app.message_error);
+}
+
+#[test]
+fn fil13_open_tabs_are_searched_with_unsaved_text_and_replaced_in_one_undo_step() {
+    let mut h = Harness::with_files(&[("a.txt", b"cat"), ("b.txt", b"concat cat")]);
+    h.app.tabs[0].view.editor.insert("big ");
+    h.app.grep.open = true;
+    h.app.grep.tabs_only = true;
+    h.app.grep.spec.find = "cat".into();
+    h.app.grep.spec.replace = "dog".into();
+    h.app.grep.spec.whole_word = true;
+    let ctx = h.ctx.clone();
+    h.app.grep_start(&ctx);
+    assert_eq!(h.app.grep.found.len(), 2, "whole word: 'concat' is not a match; the unsaved text counts");
+    assert!(h.app.grep.status.contains("2 matches in 2 open tabs"), "{}", h.app.grep.status);
+    let report = h.app.grep_replace();
+    assert!(report.starts_with("Replaced 2 matches in 2 files"), "{report}");
+    assert_eq!(h.app.tabs[1].view.editor.text(), "concat dog");
+    assert_eq!(fs::read(h.path("b.txt")).unwrap(), b"concat cat", "nothing is saved");
+}
+
+#[test]
+fn fil13_a_bad_pattern_and_a_missing_folder_are_reported() {
+    let mut h = Harness::with_files(&[("a.txt", b"x")]);
+    let dir = h.dir.clone();
+    h.app.grep.spec.mode = crate::core::search::Mode::Regex;
+    grep_search(&mut h, &dir, "(", "");
+    assert!(!h.app.grep.status.is_empty() && h.app.grep.found.is_empty(), "{}", h.app.grep.status);
+    h.app.grep.spec.mode = crate::core::search::Mode::Plain;
+    grep_search(&mut h, &dir.join("nowhere"), "x", "");
+    assert!(h.app.grep.status.contains("folder not found"), "{}", h.app.grep.status);
+}

@@ -15,7 +15,8 @@ Rust text editor (egui/eframe), Windows/macOS/Linux, first-class Markdown. Docs:
 
 ## Rules
 - One commit per work round, ultra-short message, no push, no repository creation or release without the owner's explicit go-ahead.
-- Behaviour changes update `docs/SPECIFICATION.md` and `CHANGELOG.md`; new behaviour gets a headless test.
+- Behaviour changes update `docs/SPECIFICATION.md` and add a changelog fragment `docs/changes/<name>.md` (see its README; `tools/release_notes.py --collect` joins them into `CHANGELOG.md` at release time); new behaviour gets a headless test.
+- Parallel agents: branch from the integration branch (not `main`), touch only their own files plus their fragment, no edits to shared docs (SPECIFICATION, TESTING, CHANGELOG, `tests.rs` sections are added by the integrator); merge one branch at a time and run `cargo test` after each.
 - Menus stay thematic and separate (File, Edit, Lines, ...); every command is also in the command palette and the shortcut overview.
 - Do not mention other editors' names or code origins in code, comments or docs; keep dependencies and binary size small and record dependency licences (`tools/gen_third_party.py`).
 - Source files may use CRLF on Windows; edit with tools that preserve line endings.
