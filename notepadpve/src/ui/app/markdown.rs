@@ -346,6 +346,10 @@ impl App {
 
     /// Run the lint for the active Markdown tab when its text changed (after a short pause).
     pub(super) fn refresh_lint(&mut self, ctx: &egui::Context) {
+        // JSON and CSV tabs use the same squiggles for their errors.
+        if self.refresh_csv_check(ctx) || self.refresh_json_check(ctx) {
+            return;
+        }
         let enabled = self.settings.markdown_lint && self.active_is_markdown();
         let Some(t) = self.tabs.get_mut(self.active) else { return };
         if !enabled {
@@ -602,6 +606,22 @@ impl App {
 
 /// Side padding of a toolbar button.
 const FORMAT_PAD: f32 = 6.0;
+
+/// The frame of an action bar under the menu; the same for Markdown, SQL, JSON and CSV.
+pub(super) fn bar_panel_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: super::EDGE - FORMAT_PAD, right: 6.0, top: 3.0, bottom: 3.0 })
+}
+
+/// Spacing of the buttons in an action bar.
+pub(super) fn bar_style(ui: &mut egui::Ui) {
+    ui.spacing_mut().button_padding = egui::vec2(FORMAT_PAD, 3.0);
+    ui.spacing_mut().item_spacing.x = 4.0;
+}
+
+/// A function button of an action bar: drawn with its frame, so it reads as a button.
+pub(super) fn bar_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, tip: &str) -> bool {
+    ui.add(egui::Button::new(text).min_size(egui::vec2(28.0, 24.0))).on_hover_text(tip).clicked()
+}
 
 fn cmd_of(md: Md) -> &'static Cmd {
     COMMANDS.iter().find(|x| x.md == md).expect("every Markdown command is in the table")

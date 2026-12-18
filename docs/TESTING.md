@@ -61,6 +61,9 @@ window manager, real hardware).
 | EDT-13 | `core::textclean`; app `edt13_*` | B |
 | EDT-14 | `core::sqltools`; app `edt14_*` | B: delimiter dialog |
 | EDT-15 | `core::sqlconvert`; app `edt15_*` | B: run converted scripts on both servers |
+| EDT-16 | `core::jsontools`; app `edt16_*` | G: action bar, menu, error tooltip, outline panel, query and compare windows |
+| EDT-17 | `core::base64`, `core::jsontools`; app `edt17_*` | G: submenu |
+| EDT-18 | `core::csvtools`, `core::csvjson`, `core::xlsx`, `ui::app::csvview`; app `edt18_*` | G: CSV menu and bar, dialogs, Excel file opens in a spreadsheet program |
 | SRC-1 | `ui::find_panel`; app `src1_*` | E |
 | SRC-2 | `core::search` | E |
 | SRC-3 | `core::search`, `ui::find_panel`; app `src3_*` | |
@@ -102,6 +105,7 @@ window manager, real hardware).
 | APP-10 | app `app10_*`, `vew8_app1_*`; `tests/installer.rs` | D: menu, bar and dialect switch |
 | APP-8 | | G: icons |
 | APP-9 | `tests/installer.rs` (file types, defaults) | G: install, update and uninstall with the options; right-click and double-click; PATH; newer-version prompt |
+| APP-12 | `integration` `app12_*` and tests beside it (fake registry, home folder); app `app5_*` | G on Windows: each switch per user and all users (administrator prompt), update keeps the switches, silent update; G on Linux: command and Open With |
 | UPD | `core::update`; app `app7_upd_*` | G: real download |
 | CLI | `cli` unit tests; `tests/cli.rs` | Windows file-type registration |
 | NFR-1 | | H (and `examples/stage_timing`) |

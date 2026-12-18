@@ -16,6 +16,8 @@ and first-class Markdown. Free and open source (MIT).
 - **Fast.** Virtualised view on a rope buffer: a 100 MB file opens in about a second and scrolls smoothly; idle CPU is near zero.
 - **Markdown at its best.** Formatting bar, shortcuts, smart lists and tables, reference links, footnotes, lint with quick fixes, live preview beside the source.
 - **SQL and clean-up.** Turn lines into quoted lists, `IN` values or `INSERT` rows for seven dialects, and convert scripts between T-SQL and PostgreSQL; trim lines and normalise spaces, quotes and dashes in any file.
+- **CSV and TSV** (next release). Change delimiter and quote character, trim columns, quotes per column, column order, sort and filter rows, align columns, odd lines marked while typing, check, SQL `INSERT` and `UPDATE`, JSON both ways with nested data, Excel `.xlsx` export and import.
+- **JSON** (next release). Format, minify, sort names, validate with line and column, copy the path at the cursor, convert JSON Lines; errors marked while typing, outline tree, query by path, compare, CSV. Base64 and HTML-to-JSON-string on any file.
 - **Find in Files** (next release). Search a folder or the open tabs, see every match, preview each replacement before Replace All.
 - **Tabs.** Pin, drag to reorder, reopen closed ones, pick from a list when they do not all fit.
 - **Quick Open.** `Ctrl+P` finds files by name or by their text, with favourite and recent folders; slow searches show progress and can be stopped.
@@ -26,7 +28,7 @@ and first-class Markdown. Free and open source (MIT).
 
 Get your system's file from the [latest release](https://github.com/pascalgroner/pve-notepad/releases/latest):
 
-- **Windows** (x64, x86, ARM64): installer `...-setup.exe` or portable `.zip`
+- **Windows** (x64, x86, ARM64): installer `...-setup.exe`, all installers in `...-windows-setups.zip` (for networks that block `.exe` downloads), or portable `.zip`
 - **macOS** (Intel and Apple silicon): disk image `.dmg` or `.zip`
 - **Linux** (x64, x86, ARM64): `.tar.gz`
 

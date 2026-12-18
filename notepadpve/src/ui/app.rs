@@ -11,7 +11,12 @@ use eframe::egui::{self, Key, Modifiers};
 use encoding_rs::Encoding;
 
 mod about;
+mod system;
 mod grep;
+mod csvview;
+mod json;
+mod scripts;
+mod jsonview;
 mod markdown;
 mod quickopen;
 mod tools;
@@ -60,6 +65,7 @@ pub struct Options {
 struct SettingsUi {
     section: usize,
     filter: String,
+    system: system::SystemPage,
 }
 
 /// Encodings offered in the menus: (label, encoding_rs label, BOM written on save).
@@ -113,6 +119,10 @@ struct Tab {
     follow: bool,
     /// Markdown lint result for the text revision it was computed from.
     lint: Option<markdown::LintState>,
+    /// The error marks of a JSON tab.
+    json_check: jsonview::Check,
+    /// Text revision the CSV line marks were made for.
+    csv_rev: Option<u64>,
     follower: Option<Follower>,
     banner: Option<Banner>,
     mru: u64,
@@ -159,6 +169,12 @@ enum Dialog {
     Wrap { text: String, error: Option<String>, fresh: bool },
     /// Delimiter (and table name) asked before lines are split into columns.
     SqlRows { delim: char, table: Option<String>, error: Option<String>, fresh: bool },
+    /// Path typed for a JSON query.
+    JsonQuery { path: String, error: Option<String>, fresh: bool },
+    /// The tab to compare the active JSON document with.
+    JsonCompare { other: u64 },
+    /// A CSV command asking for its settings.
+    Csv(Box<csvview::State>),
 }
 
 /// Asks for an image file, starting in the given folder; `None` when cancelled.
@@ -180,6 +196,12 @@ pub struct App {
     /// Not the saved session but a folder of its own: nothing restores it at the next start.
     own_folder: bool,
     dialog: Option<Dialog>,
+    /// The outline tree of the active JSON document, when switched on.
+    json_outline: Option<jsonview::Outline>,
+    /// Tab and text revision last scanned for scripts that need a font of their own, and when.
+    script_scan: ((u64, u64), Instant),
+    /// Scripts already looked at (bits of `scripts::SCRIPTS`).
+    scripts_seen: u32,
     message: Option<String>,
     /// The message reports a failure: the status bar shows only an error indicator.
     message_error: bool,
@@ -293,6 +315,8 @@ impl Tab {
             missing_shown: false,
             follow: false,
             lint: None,
+            json_check: Default::default(),
+            csv_rev: None,
             follower: None,
             banner: None,
             mru: 0,
@@ -388,6 +412,9 @@ impl App {
             claim: None,
             own_folder: false,
             dialog: None,
+            json_outline: None,
+            script_scan: ((u64::MAX, u64::MAX), Instant::now()),
+            scripts_seen: 0,
             message: None,
             message_error: false,
             message_open: false,
@@ -1678,7 +1705,10 @@ impl App {
                 // Too narrow for all menus side by side: they collapse into one hamburger menu.
                 let narrow = ctx.screen_rect().width() < self.menu_need + 24.0;
                 if narrow {
-                    ui.menu_button("\u{2630}", |ui| self.menus(ui, ctx)).response.on_hover_text("Menu");
+                    ui.menu_button("\u{2630}", |ui| {
+                        ui.spacing_mut().button_padding.x = MENU_ENTRY_PAD;
+                        self.menus(ui, ctx)
+                    }).response.on_hover_text("Menu");
                 } else {
                     let x0 = ui.cursor().left();
                     self.menus(ui, ctx);
@@ -1721,6 +1751,14 @@ impl App {
                             }
                         }
                     });
+                    if ui.add(mi("Import Spreadsheet\u{2026}", "")).clicked() {
+                        ui.close_menu();
+                        self.csv_action(csvview::Csv::ExcelIn, ctx);
+                    }
+                    if ui.add(mi("Export Spreadsheet\u{2026}", "")).clicked() {
+                        ui.close_menu();
+                        self.csv_action(csvview::Csv::ExcelOut, ctx);
+                    }
                     submenu(ui, "Save with encoding", |ui| {
                         for (label, name, bom) in ENCODINGS {
                             if ui.button(*label).clicked() {
@@ -1982,6 +2020,7 @@ impl App {
                         }
                     });
                     submenu(ui, "Clean Up Text", |ui| self.clean_menu(ui));
+                    submenu(ui, "Encode and Convert", |ui| self.convert_menu(ui));
                     ui.separator();
                     if ui.add(mi("Toggle Line Comment", "Ctrl+/")).clicked() {
                         ui.close_menu();
@@ -2155,6 +2194,12 @@ impl App {
                 if self.active_is_sql() {
                     submenu(ui, "SQL", |ui| self.sql_menu(ui));
                 }
+                if self.active_is_json() {
+                    submenu(ui, "JSON", |ui| self.json_menu(ui));
+                }
+                if self.active_is_csv() {
+                    submenu(ui, "CSV", |ui| self.csv_menu(ui));
+                }
                 submenu(ui, "Language", |ui| {
                     use crate::core::highlight::LANGS;
                     ui.set_min_width(200.0);
@@ -2162,22 +2207,23 @@ impl App {
                     let Some(t) = self.tabs.get_mut(a) else { return };
                     let cur = t.view.syntax.language();
                     let auto = !t.view.lang_manual;
-                    if ui.selectable_label(auto, "Auto-detect").clicked() {
+                    if ui.add(egui::Button::new("Auto-detect").selected(auto)).clicked() {
                         t.view.lang_manual = false;
                         ui.close_menu();
                     }
                     ui.separator();
-                    const COMMON: [&str; 13] = ["Plain Text", "Log File", "Markdown", "HTML", "CSS", "JavaScript", "TypeScript", "JSON", "XML", "YAML", "Python", "SQL", "Shell"];
+                    // In this order; the data formats follow Markdown.
+                    const COMMON: [&str; 14] = ["Plain Text", "Log File", "Markdown", "CSV / TSV", "SQL", "HTML", "CSS", "JavaScript", "TypeScript", "JSON", "XML", "YAML", "Python", "Shell"];
                     let mut pick = |ui: &mut egui::Ui, i: usize| {
                         let l = &LANGS[i];
                         let on = !auto && cur == Some(i);
-                        if ui.selectable_label(on, l.name).clicked() {
+                        if ui.add(egui::Button::new(l.name).selected(on)).clicked() {
                             t.view.lang_manual = true;
                             t.view.syntax.set_language(if l.name == "Plain Text" { None } else { Some(i) });
                             ui.close_menu();
                         }
                     };
-                    for i in (0..LANGS.len()).filter(|&i| COMMON.contains(&LANGS[i].name)) {
+                    for i in COMMON.iter().filter_map(|n| LANGS.iter().position(|l| l.name == *n)) {
                         pick(ui, i);
                     }
                     ui.separator();
@@ -2205,7 +2251,7 @@ impl App {
                     submenu(ui, "Theme", |ui| {
                         let mut pick: Option<String> = None;
                         let mut item = |ui: &mut egui::Ui, key: &str, label: &str, cur: &str| {
-                            if ui.selectable_label(cur == key, label).clicked() {
+                            if ui.add(egui::Button::new(label).selected(cur == key)).clicked() {
                                 pick = Some(key.to_owned());
                                 ui.close_menu();
                             }
@@ -2666,7 +2712,7 @@ impl App {
         let title = if self.message_error { "Error" } else { "Information" };
         let (mut open, mut dismiss) = (true, false);
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        egui::Window::new(title).id(egui::Id::new("status_details")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(title).id(egui::Id::new("status_details")).open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.add(egui::Label::new(&msg).wrap().selectable(true));
             ui.add_space(8.0);
@@ -2684,7 +2730,7 @@ impl App {
         let mut open_file: Option<PathBuf> = None;
         let mut reload = false;
         let mut reset = false;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).default_size([640.0, 420.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new("Settings").open(&mut open).collapsible(false).default_size([640.0, 420.0]).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Search");
                 ui.add(egui::TextEdit::singleline(&mut ui_state.filter).desired_width(220.0).hint_text("filter settings"));
@@ -2693,7 +2739,7 @@ impl App {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_min_width(110.0);
-                    for (i, name) in ["Files", "View", "Advanced"].iter().enumerate() {
+                    for (i, name) in ["Files", "View", "Advanced", "System"].iter().enumerate() {
                         if ui.selectable_label(ui_state.section == i, *name).clicked() {
                             ui_state.section = i;
                         }
@@ -2845,6 +2891,11 @@ impl App {
                         }
                         ui.add_space(8.0);
                     }
+                    if (ui_state.section == 3 || filtering) && system::WORDS.iter().any(|n| show(n)) {
+                        ui.heading("System");
+                        ui_state.system.show(ui);
+                        ui.add_space(8.0);
+                    }
                     if (ui_state.section == 2 || filtering) && ["settings file", "themes", "reset"].iter().any(|n| show(n)) {
                         ui.heading("Advanced");
                         if show("settings file") && ui.button("Open settings file").clicked() {
@@ -2880,6 +2931,9 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(Dialog::Csv(st)) = self.dialog.take_if(|d| matches!(d, Dialog::Csv(_))) {
+            return self.csv_dialog(ctx, st);
+        }
         let Some(d) = &self.dialog else { return };
         enum Act {
             None,
@@ -2889,9 +2943,10 @@ impl App {
         }
         let mut act = Act::None;
         match d {
+            Dialog::Csv(_) => {}
             Dialog::CloseTab(id) => {
                 let name = self.index_of(*id).map(|i| self.tabs[i].name()).unwrap_or_default();
-                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label(format!("Save changes to {name}?"));
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
@@ -2929,7 +2984,7 @@ impl App {
                 let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
                 let lines = self.tabs.get(self.active).map_or(1, |t| t.view.editor.line_count());
                 let current = self.tabs.get(self.active).map_or(1, |t| t.view.editor.line_of(t.view.editor.sel.head) + 1);
-                egui::Window::new("Go to Line").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Go to Line").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label(format!("Line number, or line:column (1 to {lines}, now {current})"));
                     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
                     if fresh {
@@ -2984,7 +3039,7 @@ impl App {
                     let lines: Vec<String> = (l1..=l2.min(l1 + 2)).map(|l| e.doc.rope.slice(e.line_start(l)..e.line_end(l)).to_string()).collect();
                     crate::core::textops::modify_lines(&lines, l1 + 1, &prefix, &append)
                 });
-                egui::Window::new("Modify Lines").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Modify Lines").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label("Text added at the start and end of every selected line.");
                     ui.label("Placeholders: $(I) $(0I) count from 0, $(N) $(0N) count from 1, $(L) $(0L) line number (0 = zero padded). Only the first one in each field is used.");
                     ui.horizontal(|ui| {
@@ -3031,7 +3086,7 @@ impl App {
             }
             Dialog::Align { mode } => {
                 let mut mode = *mode;
-                egui::Window::new("Align Lines").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Align Lines").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     for (m, label) in [
                         (AlignMode::Left, "Left"),
                         (AlignMode::Right, "Right"),
@@ -3067,13 +3122,21 @@ impl App {
                     _ => self.dialog = Some(Dialog::Align { mode }),
                 }
             }
+            Dialog::JsonQuery { path, error, fresh } => {
+                let (path, error, fresh) = (path.clone(), error.clone(), *fresh);
+                self.json_query_dialog(ctx, path, error, fresh);
+            }
+            Dialog::JsonCompare { other } => {
+                let other = *other;
+                self.json_compare_dialog(ctx, other);
+            }
             Dialog::SqlRows { delim, table, error, fresh } => {
                 let (delim, table, error, fresh) = (*delim, table.clone(), error.clone(), *fresh);
                 self.sql_rows_dialog(ctx, delim, table, error, fresh);
             }
             Dialog::Wrap { text, error, fresh } => {
                 let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
-                egui::Window::new("Wrap to Column").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Wrap to Column").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label("Hard-wrap the selected lines so none is longer than this many characters:");
                     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0));
                     if fresh {
@@ -3113,7 +3176,7 @@ impl App {
             }
             Dialog::EncloseWith { before, after, fresh } => {
                 let (mut before, mut after, fresh) = (before.clone(), after.clone(), *fresh);
-                egui::Window::new("Enclose Selection").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Enclose Selection").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Before:");
                         let r = ui.add(egui::TextEdit::singleline(&mut before).desired_width(200.0));
@@ -3153,7 +3216,7 @@ impl App {
             }
             Dialog::InsertTag { text, fresh } => {
                 let (mut text, fresh) = (text.clone(), *fresh);
-                egui::Window::new("Insert Tag").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Insert Tag").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label("Tag name and attributes, e.g.  a href=\"x\"  (the closing tag is added):");
                     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0));
                     if fresh {
@@ -3190,7 +3253,7 @@ impl App {
             Dialog::Exit(reason) => {
                 let reason = reason.clone();
                 let dirty: Vec<String> = self.tabs.iter().filter(|t| t.dirty()).map(Tab::name).collect();
-                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     if reason.is_empty() {
                         ui.label("Save changes before closing?");
                     } else {
@@ -3342,11 +3405,14 @@ impl App {
             let v = i.viewport();
             (v.inner_rect.map_or(self.window_state.0, |r| r.width()), v.inner_rect.map_or(self.window_state.1, |r| r.height()), v.maximized.unwrap_or(false))
         });
+        self.ensure_script_fonts(ctx);
         self.tab_strip(ctx);
         self.menu_bar(ctx);
         self.message_window(ctx);
         self.format_bar(ctx);
         self.sql_bar(ctx);
+        self.json_bar(ctx);
+        self.csv_bar(ctx);
         self.banner_panel(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             self.find.show(ctx, &mut t.view, bar_frame(ctx));
@@ -3354,6 +3420,7 @@ impl App {
         self.status_bar(ctx);
         self.problems_panel(ctx);
         self.grep_panel(ctx);
+        self.json_outline_panel(ctx);
 
         let a = self.active.min(self.tabs.len() - 1);
         let mode = self.preview_mode(ctx);
@@ -3362,6 +3429,8 @@ impl App {
             egui::SidePanel::right("md_preview").resizable(true).default_width(half).width_range(200.0..=(half * 1.6).max(201.0)).frame(egui::Frame::none().fill(self.editor_bg)).show(ctx, |ui| self.show_preview(ui, a, true));
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(self.editor_bg)).show(ctx, |ui| {
+            let area = ui.max_rect();
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("content_area"), area));
             let t = &mut self.tabs[a];
             if let (Some(l), true) = (&t.loading, t.view.editor.is_empty()) {
                 let done = l.progress.load(Ordering::Relaxed);
@@ -3502,9 +3571,21 @@ fn tab_frame(ctx: &egui::Context) -> egui::Frame {
 
 /// Side padding of a menu title.
 const MENU_PAD: f32 = 10.0;
+/// Left and right space inside a menu entry; the highlight is inset from the menu edge by `menu_margin`.
+const MENU_ENTRY_PAD: f32 = 14.0;
 
 fn menu_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: EDGE - MENU_PAD, right: 6.0, top: 2.0, bottom: 2.0 })
+}
+
+/// The area under the menu and the bars, where dialogs are centred; the whole window before the
+/// first frame has laid it out.
+fn content_area(ctx: &egui::Context) -> egui::Rect {
+    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("content_area"))).filter(|r| r.width() > 50.0 && r.height() > 50.0).unwrap_or_else(|| ctx.screen_rect())
+}
+
+fn content_center(ctx: &egui::Context) -> egui::Pos2 {
+    content_area(ctx).center()
 }
 
 /// A menu with its entries. A submenu without room to the right opens over its parent, so it is
@@ -3512,6 +3593,8 @@ fn menu_frame(ctx: &egui::Context) -> egui::Frame {
 fn submenu<R>(ui: &mut egui::Ui, title: impl Into<egui::WidgetText>, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<Option<R>> {
     ui.menu_button(title, |ui| {
         ui.ctx().move_to_top(ui.layer_id());
+        // Space between the entry text and the edge of its highlight (the bar's tighter padding is for titles).
+        ui.spacing_mut().button_padding.x = MENU_ENTRY_PAD;
         content(ui)
     })
 }
@@ -3734,6 +3817,10 @@ pub(crate) fn install_system_font(ctx: &egui::Context) {
             fallback.push(key.into());
         }
     }
+    for (key, bytes) in scripts::loaded_fonts() {
+        fonts.font_data.insert(key.clone(), egui::FontData::from_owned(bytes));
+        fallback.push(key);
+    }
     prop.push("hack".into());
     prop.extend(fallback.iter().cloned());
     let mut mono = vec!["hack".to_owned()];
@@ -3763,7 +3850,7 @@ fn apply_style(ctx: &egui::Context) {
         sp.button_padding = egui::vec2(12.0, 7.0);
         sp.menu_width = 230.0;
         sp.interact_size = egui::vec2(24.0, 28.0);
-        sp.menu_margin = Margin::symmetric(4.0, 4.0);
+        sp.menu_margin = Margin::symmetric(6.0, 4.0);
         sp.window_margin = Margin::same(12.0);
         let v = &mut style.visuals;
         v.window_rounding = Rounding::same(8.0);

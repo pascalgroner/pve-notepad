@@ -1,0 +1,313 @@
+//! What JSON tabs show beyond commands: error marks while typing, the outline tree, the query by
+//! path and the comparison with another tab.
+
+use std::collections::HashSet;
+
+use super::*;
+use crate::core::jsontools::{self, Change, Flavor, Node};
+use crate::ui::editor_view::ViewDiag;
+
+/// Documents larger than this are not checked or outlined while editing.
+const LIMIT: usize = 2_000_000;
+const PAUSE: Duration = Duration::from_millis(250);
+
+/// The check of one tab.
+#[derive(Default)]
+pub(super) struct Check {
+    /// Text revision the result belongs to.
+    rev: Option<u64>,
+    /// Char position of the error and the message naming line, column and reason.
+    error: Option<(usize, String)>,
+}
+
+pub(super) struct Outline {
+    /// Tab and text revision the tree was built from.
+    built: Option<(u64, u64)>,
+    nodes: Vec<Node>,
+    /// Char position of every node.
+    at: Vec<usize>,
+    closed: HashSet<usize>,
+    error: Option<String>,
+}
+
+impl App {
+    /// Mark the first error of the active JSON tab; `false` for other tabs.
+    pub(super) fn refresh_json_check(&mut self, ctx: &egui::Context) -> bool {
+        let json = self.active_is_json();
+        let Some(t) = self.tabs.get_mut(self.active) else { return false };
+        if !json {
+            if t.json_check.rev.take().is_some() {
+                t.json_check.error = None;
+                t.view.diagnostics.clear();
+                t.view.diag_note.clear();
+            }
+            return false;
+        }
+        let rev = t.view.editor.revision();
+        if t.json_check.rev == Some(rev) || t.loading.is_some() {
+            return true;
+        }
+        if t.json_check.rev.is_some() && t.last_change.elapsed() < PAUSE {
+            ctx.request_repaint_after(PAUSE - t.last_change.elapsed());
+            return true;
+        }
+        t.lint = None;
+        t.view.diagnostics.clear();
+        t.view.diag_note.clear();
+        t.json_check = Check { rev: Some(rev), error: None };
+        if t.view.editor.len() <= LIMIT {
+            let text = t.view.editor.text();
+            let ending = t.path.as_deref().and_then(Path::extension).map(|e| e.to_string_lossy().to_ascii_lowercase());
+            let flavor = match ending.as_deref() {
+                Some("jsonc") => Flavor::Jsonc,
+                Some("jsonl" | "ndjson") => Flavor::Lines,
+                _ => Flavor::Json,
+            };
+            if let Some(e) = jsontools::check(&text, flavor) {
+                let (line, col) = e.line_col(&text);
+                let ed = &t.view.editor;
+                let row = (line - 1).min(ed.line_count() - 1);
+                t.view.diagnostics.push(ViewDiag { line: row, c0: col - 1, c1: col, sev: 0 });
+                t.view.diag_note = e.what.to_owned();
+                t.json_check.error = Some(((ed.line_start(row) + col - 1).min(ed.len()), format!("Line {line}, column {col}: {}", e.what)));
+            }
+        }
+        ctx.request_repaint();
+        true
+    }
+
+    pub(super) fn json_error(&self) -> Option<(usize, String)> {
+        self.tabs.get(self.active)?.json_check.error.clone()
+    }
+
+    pub(super) fn go_to_char(&mut self, at: usize) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.view.editor.move_to(at, false);
+            t.view.follow_caret = true;
+            t.view.want_focus = true;
+        }
+    }
+
+    pub(super) fn toggle_json_outline(&mut self) {
+        self.json_outline = match self.json_outline {
+            Some(_) => None,
+            None => Some(Outline { built: None, nodes: Vec::new(), at: Vec::new(), closed: HashSet::new(), error: None }),
+        };
+    }
+
+    /// Build the tree again after the text or the tab changed.
+    fn refresh_outline(&mut self, ctx: &egui::Context) {
+        let (Some(outline), Some(t)) = (self.json_outline.as_mut(), self.tabs.get(self.active)) else { return };
+        let now = (t.id, t.view.editor.revision());
+        if outline.built == Some(now) || t.loading.is_some() {
+            return;
+        }
+        let same_tab = outline.built.is_some_and(|(id, _)| id == t.id);
+        if same_tab && t.last_change.elapsed() < PAUSE {
+            ctx.request_repaint_after(PAUSE - t.last_change.elapsed());
+            return;
+        }
+        outline.built = Some(now);
+        outline.error = None;
+        if !same_tab {
+            outline.closed.clear();
+        }
+        let text = if t.view.editor.len() > LIMIT { String::new() } else { t.view.editor.text() };
+        let nodes = if t.view.editor.len() > LIMIT { Err("The document is too large for the outline".to_owned()) } else { jsontools::outline(&text).map_err(|e| {
+            let (line, col) = e.line_col(&text);
+            format!("Line {line}, column {col}: {}", e.what)
+        }) };
+        match nodes {
+            Ok(nodes) => {
+                // Node offsets are bytes in ascending order; the editor counts characters.
+                let (mut byte, mut chars) = (0, 0);
+                outline.at = nodes
+                    .iter()
+                    .map(|n| {
+                        chars += text[byte..n.at].chars().count();
+                        byte = n.at;
+                        chars
+                    })
+                    .collect();
+                if !same_tab && nodes.len() > 500 {
+                    outline.closed = nodes.iter().enumerate().filter(|(_, n)| n.depth > 0 && n.has_children).map(|(i, _)| i).collect();
+                }
+                outline.nodes = nodes;
+            }
+            // Keep the last tree while the text is being typed; only say why it is stale.
+            Err(why) => {
+                if !same_tab {
+                    outline.nodes.clear();
+                }
+                outline.error = Some(why);
+            }
+        }
+    }
+
+    pub(super) fn json_outline_panel(&mut self, ctx: &egui::Context) {
+        if self.json_outline.is_none() || !self.active_is_json() {
+            return;
+        }
+        self.refresh_outline(ctx);
+        let Some(outline) = &mut self.json_outline else { return };
+        let (mut jump, mut close) = (None, false);
+        egui::SidePanel::left("json_outline").resizable(true).default_width(260.0).width_range(160.0..=600.0).frame(bar_frame(ctx)).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("Outline");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.small_button("\u{2715}").on_hover_text("Hide the outline").clicked());
+            });
+            if let Some(why) = &outline.error {
+                ui.colored_label(egui::Color32::from_rgb(224, 62, 62), why);
+            }
+            let mut visible = Vec::new();
+            let mut hidden_below = usize::MAX;
+            for (i, n) in outline.nodes.iter().enumerate() {
+                if n.depth > hidden_below {
+                    continue;
+                }
+                hidden_below = if outline.closed.contains(&i) { n.depth } else { usize::MAX };
+                visible.push(i);
+            }
+            let row = ui.spacing().interact_size.y;
+            egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, row, visible.len(), |ui, range| {
+                for &i in &visible[range] {
+                    let n = &outline.nodes[i];
+                    ui.horizontal(|ui| {
+                        ui.add_space(n.depth.min(40) as f32 * 12.0);
+                        let shut = outline.closed.contains(&i);
+                        if n.has_children {
+                            if ui.add(egui::Button::new(if shut { "\u{23F5}" } else { "\u{23F7}" }).frame(false).min_size(egui::vec2(16.0, row))).clicked() && !outline.closed.remove(&i) {
+                                outline.closed.insert(i);
+                            }
+                        } else {
+                            ui.add_space(16.0 + ui.spacing().item_spacing.x);
+                        }
+                        let text = format!("{}: {}", n.label, n.preview);
+                        if ui.add(egui::Button::new(text).frame(false).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
+                            jump = Some(outline.at[i]);
+                        }
+                    });
+                }
+            });
+        });
+        if close {
+            self.json_outline = None;
+        }
+        if let Some(at) = jump {
+            self.go_to_char(at);
+        }
+    }
+
+    pub(super) fn json_query_dialog(&mut self, ctx: &egui::Context, mut path: String, mut error: Option<String>, fresh: bool) {
+        let (mut ok, mut cancel) = (false, false);
+        egui::Window::new("Query by Path").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
+            ui.label("Examples: $.items[0].name    items[*].id    ..price");
+            let r = ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0));
+            if fresh {
+                r.request_focus();
+            }
+            if let Some(e) = &error {
+                ui.colored_label(egui::Color32::from_rgb(220, 90, 90), e);
+            }
+            ui.horizontal(|ui| {
+                ok = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            });
+        });
+        if ok {
+            let text = self.tabs.get(self.active).map(|t| t.view.editor.text()).unwrap_or_default();
+            match jsontools::query(&text, &path) {
+                Ok((_, 0)) => error = Some("Nothing matches this path".into()),
+                Ok((result, count)) => {
+                    self.dialog = None;
+                    self.open_result(&result, "JSON");
+                    self.say(if count == 1 { "1 match".into() } else { format!("{count} matches") });
+                    return;
+                }
+                Err(e) if path.trim().is_empty() || e.at == 0 => error = Some(e.what.into()),
+                Err(e) => {
+                    let (line, col) = e.line_col(&text);
+                    error = Some(format!("The document: line {line}, column {col}: {}", e.what));
+                }
+            }
+        }
+        if cancel {
+            self.dialog = None;
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.view.want_focus = true;
+            }
+        } else {
+            self.dialog = Some(Dialog::JsonQuery { path, error, fresh: false });
+        }
+    }
+
+    pub(super) fn start_json_compare(&mut self) {
+        // Offer the next tab that is JSON, else simply the next one.
+        let n = self.tabs.len();
+        let others = (1..n).map(|step| (self.active + step) % n);
+        let is_json = |i: &usize| self.tabs[*i].view.syntax.language().is_some_and(|l| crate::core::highlight::LANGS[l].name == "JSON");
+        match others.clone().find(is_json).or_else(|| others.clone().next()) {
+            Some(i) => self.dialog = Some(Dialog::JsonCompare { other: self.tabs[i].id }),
+            None => self.say("Open the second document in another tab first"),
+        }
+    }
+
+    pub(super) fn json_compare_dialog(&mut self, ctx: &egui::Context, mut other: u64) {
+        let (mut ok, mut cancel) = (false, false);
+        egui::Window::new("Compare JSON").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
+            ui.label("Compare this document with:");
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (i, t) in self.tabs.iter().enumerate() {
+                    if i != self.active {
+                        ui.radio_value(&mut other, t.id, format!("{}  {}", i + 1, t.name()));
+                    }
+                }
+            });
+            ui.label(egui::RichText::new("Layout and the order of names do not count; the order in arrays does.").weak().small());
+            ui.horizontal(|ui| {
+                ok = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            });
+        });
+        if ok {
+            self.dialog = None;
+            self.compare_with(other);
+        } else if cancel {
+            self.dialog = None;
+        } else {
+            self.dialog = Some(Dialog::JsonCompare { other });
+        }
+    }
+
+    /// Compare the active tab with the tab `other`; differences open as a report in a new tab.
+    pub(super) fn compare_with(&mut self, other: u64) {
+        let Some(second) = self.index_of(other) else { return };
+        let first = self.active;
+        if self.tabs[second].loading.is_some() {
+            return self.say("The other document is still loading");
+        }
+        let (a, b) = (self.tabs[first].view.editor.text(), self.tabs[second].view.editor.text());
+        let (name_a, name_b) = (self.tabs[first].name(), self.tabs[second].name());
+        match jsontools::compare(&a, &b) {
+            Ok(changes) if changes.is_empty() => self.say(format!("{name_a} and {name_b} hold the same data")),
+            Ok(changes) => {
+                let lines: Vec<String> = changes
+                    .iter()
+                    .map(|c| match c {
+                        Change::Removed(p, v) => format!("- {p}: {v}"),
+                        Change::Added(p, v) => format!("+ {p}: {v}"),
+                        Change::Changed(p, v, w) => format!("~ {p}: {v} -> {w}"),
+                    })
+                    .collect();
+                let report = format!("--- {name_a}\n+++ {name_b}\n- only in the first, + only in the second, ~ different\n\n{}\n", lines.join("\n"));
+                self.open_result(&report, "Diff");
+                self.say(if changes.len() == 1 { "1 difference".into() } else { format!("{} differences", changes.len()) });
+            }
+            Err((in_second, e)) => {
+                let (text, name) = if in_second { (&b, name_b) } else { (&a, name_a) };
+                let (line, col) = e.line_col(text);
+                self.say(format!("{name}, line {line}, column {col}: {}", e.what));
+            }
+        }
+    }
+}

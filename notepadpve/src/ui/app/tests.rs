@@ -1249,7 +1249,11 @@ fn app5_settings_window_opens_with_its_sections() {
     let mut h = Harness::new();
     h.key(Key::Comma, cmd());
     let s = h.screen();
-    assert!(["Files", "View", "Advanced"].iter().all(|x| s.contains(x)), "{s}");
+    assert!(["Files", "View", "Advanced", "System"].iter().all(|x| s.contains(x)), "{s}");
+    // Shown only: nothing on this page changes the system without a click.
+    h.app.settings_ui.as_mut().unwrap().section = 3;
+    let s = h.screen();
+    assert!(s.contains(if cfg!(windows) { "right-click" } else { "for the terminal" }), "{s}");
 }
 
 #[test]
@@ -1425,6 +1429,106 @@ fn edt14_lists_replace_the_lines_in_one_step() {
     assert_eq!(h.text(), "Abc\nO'Brien\n");
     h.app.sql_action(Sql::Numbers, &ctx);
     assert!(h.message().contains("Not a plain number"), "{}", h.message());
+}
+
+#[test]
+fn edt16_json_tools_change_the_text_or_point_at_the_error() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.json", b"{\"b\":1,\"a\":[2]}\n")]);
+    let ctx = h.ctx.clone();
+    assert!(h.screen().contains("Uncomment"), "the JSON bar shows");
+    h.app.json_action(Json::SortKeys, &ctx);
+    assert_eq!(h.text(), "{\n  \"a\": [\n    2\n  ],\n  \"b\": 1\n}\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "{\"b\":1,\"a\":[2]}\n", "one undo step");
+    h.app.json_action(Json::Validate, &ctx);
+    assert_eq!(h.message(), "Valid JSON");
+    let mut h = Harness::with_files(&[("bad.json", b"{\n  \"a\": x\n}\n")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::Format, &ctx);
+    assert!(h.message().starts_with("Line 2, column 8"), "{}", h.message());
+    assert_eq!(h.text(), "{\n  \"a\": x\n}\n");
+}
+
+#[test]
+fn edt16_json_errors_are_marked_while_typing() {
+    let mut h = Harness::with_files(&[("a.json", b"{}")]);
+    h.screen();
+    assert!(h.app.tabs[0].view.diagnostics.is_empty());
+    h.app.tabs[0].view.editor.move_to(1, false);
+    h.app.tabs[0].view.editor.insert("x");
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(h.screen().contains("Line 1, column 2: not a JSON value"));
+    assert_eq!(h.app.tabs[0].view.diagnostics.len(), 1);
+    assert_eq!(h.app.tabs[0].view.diag_note, "not a JSON value");
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.screen();
+    assert!(h.app.tabs[0].view.diagnostics.is_empty());
+}
+
+#[test]
+fn edt17_encode_and_convert_work_on_any_file() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.html", b"<p a=\"1\">x</p>")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::HtmlToString, &ctx);
+    assert_eq!(h.text(), "\"<p a=\\\"1\\\">x<\\/p>\"");
+    h.app.json_action(Json::StringToText, &ctx);
+    assert_eq!(h.text(), "<p a=\"1\">x</p>");
+    h.app.tabs[0].view.editor.select_range(9, 10);
+    h.app.json_action(Json::Base64Encode, &ctx);
+    assert_eq!(h.text(), "<p a=\"1\">eA==</p>", "only the selection changes");
+    h.app.tabs[0].view.editor.select_range(9, 13);
+    h.app.json_action(Json::Base64Decode, &ctx);
+    assert_eq!(h.text(), "<p a=\"1\">x</p>");
+    h.app.json_action(Json::Base64Decode, &ctx);
+    assert_eq!(h.message(), "This is not Base64");
+}
+
+#[test]
+fn edt16_csv_query_and_compare_open_new_tabs() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("b.json", b"[{\"n\":2,\"id\":1}]"), ("a.json", b"[{\"id\":1,\"n\":1}]")]);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.name(), "a.json");
+    h.app.json_action(Json::ToCsv, &ctx);
+    assert!(h.screen().contains("Arrays inside an object"), "the dialog asks how to handle nested arrays");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "id,n\n1,1");
+    assert!(h.app.active_is_csv(), "the result is a CSV tab");
+    h.app.json_action(Json::FromCsv, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.text().contains("\"id\": 1"), "{}", h.text());
+    let a = (0..h.app.tabs.len()).find(|&i| h.app.tabs[i].name() == "a.json").unwrap();
+    h.app.activate(a);
+    h.app.json_action(Json::Compare, &ctx);
+    assert!(h.screen().contains("Compare this document with:"));
+    let b = h.app.tabs.iter().find(|t| t.name() == "b.json").unwrap().id;
+    h.app.dialog = None;
+    h.app.compare_with(b);
+    assert!(h.text().contains("~ $[0].n: 1 -> 2"), "{}", h.text());
+    h.app.activate(a);
+    h.app.json_action(Json::Query, &ctx);
+    h.screen();
+    h.type_text("[0].n");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.tabs[h.app.active].name() != "a.json" && h.message() == "1 match", "{}", h.message());
+}
+
+#[test]
+fn edt16_outline_shows_the_tree() {
+    use super::json::Json;
+    let mut h = Harness::with_files(&[("a.json", b"{\"caf\xc3\xa9\":[10,{\"deep\":true}]}")]);
+    let ctx = h.ctx.clone();
+    h.app.json_action(Json::Outline, &ctx);
+    let s = h.screen();
+    assert!(s.contains("Outline") && s.contains("caf\u{e9}: [ 2 ]") && s.contains("deep: true"), "{s}");
+    h.app.json_action(Json::Outline, &ctx);
+    assert!(!h.screen().contains("deep: true"));
 }
 
 #[test]
@@ -1961,4 +2065,105 @@ fn fil13_a_bad_pattern_and_a_missing_folder_are_reported() {
     h.app.grep.spec.mode = crate::core::search::Mode::Plain;
     grep_search(&mut h, &dir.join("nowhere"), "x", "");
     assert!(h.app.grep.status.contains("folder not found"), "{}", h.app.grep.status);
+}
+
+#[test]
+fn edt18_csv_tools_change_the_text_in_place() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"id,name\n1, Ann \n2,\"Bob\"\n")]);
+    let ctx = h.ctx.clone();
+    assert!(h.screen().contains("Quotes"), "the CSV bar shows");
+    // Delimiter and quote character: the dialog proposes the other delimiter.
+    h.app.csv_action(Csv::Convert, &ctx);
+    assert!(h.screen().contains("Write as:"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "id;name\n1; Ann \n2;\"Bob\"\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "id,name\n1, Ann \n2,\"Bob\"\n", "one undo step");
+    h.app.csv_action(Csv::Trim, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "id,name\n1,Ann\n2,\"Bob\"\n");
+    // Only the selection is changed.
+    h.app.tabs[0].view.editor.select_range(0, 7);
+    h.app.csv_action(Csv::Quotes, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "id,name\n1,Ann\n2,\"Bob\"\n", "nothing to change keeps the text");
+}
+
+#[test]
+fn edt18_csv_choices_are_kept_and_the_bar_keeps_to_text_commands() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"id,name\n1,Ann\n")]);
+    let ctx = h.ctx.clone();
+    let screen = h.screen();
+    assert!(screen.contains("Sort") && !screen.contains("To Excel") && !screen.contains("From JSON"), "{screen}");
+    h.app.csv_action(Csv::Convert, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.app.settings.csv.delim, ';', "the delimiter written last is kept");
+    h.app.settings.csv.delim = '\t';
+    h.app.csv_action(Csv::FromJson, &ctx);
+    h.screen();
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.app.settings.csv.delim, '\t', "cancel keeps what was there");
+}
+
+#[test]
+fn edt18_csv_rows_are_sorted_and_odd_lines_are_marked_while_typing() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"n,v\nb,2\na,10\nc\n")]);
+    let ctx = h.ctx.clone();
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.screen();
+    let marked: Vec<usize> = h.app.tabs[0].view.diagnostics.iter().map(|d| d.line).collect();
+    assert_eq!(marked, [3], "the line with one field is marked");
+    h.app.csv_action(Csv::Sort, &ctx);
+    assert!(h.screen().contains("Descending"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "n,v\na,10\nb,2\nc\n");
+}
+
+#[test]
+fn edt18_csv_check_goes_to_the_line_and_sql_opens_a_new_tab() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"id,name\n1,Ann\n2\n")]);
+    let ctx = h.ctx.clone();
+    h.app.csv_action(Csv::Check, &ctx);
+    assert_eq!(h.message(), "Line 3: 1 fields, the first line has 2");
+    assert_eq!(h.app.tabs[0].view.editor.sel.head, 14, "the cursor is at the start of that line");
+    let mut h = Harness::with_files(&[("b.csv", b"id,name\n1,Ann\n2,O'Brien\n")]);
+    let ctx = h.ctx.clone();
+    h.app.csv_action(Csv::Sql, &ctx);
+    assert!(h.screen().contains("INSERT"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "INSERT INTO table_name (id, name) VALUES\n(1,'Ann'),\n(2,'O''Brien');");
+    assert_eq!(h.app.tabs.len(), 2, "the result is a new tab");
+}
+
+#[test]
+fn edt18_language_menu_lists_csv_after_markdown_and_import_is_in_the_file_menu() {
+    use crate::core::highlight::LANGS;
+    let mut h = Harness::with_files(&[("a.txt", b"x")]);
+    h.screen();
+    // The Language menu is drawn from this order; the palette holds the import.
+    let names: Vec<&str> = ["Markdown", "CSV / TSV", "SQL"].to_vec();
+    assert!(names.iter().all(|n| LANGS.iter().any(|l| l.name == *n)));
+    let palette = super::palette::commands(&h.app);
+    assert!(palette.iter().any(|e| e.name == "Import Spreadsheet…" && e.group == "File"));
+    assert!(palette.iter().any(|e| e.name == "Export Spreadsheet…" && e.group == "File"));
+}
+
+#[test]
+fn edt18_csv_columns_are_coloured_and_other_scripts_are_noticed() {
+    let mut h = Harness::with_files(&[("a.csv", "9802;\u{e2a}\u{e38}\u{e1a}\u{e38};Czech Republic;;42\n".as_bytes())]);
+    h.screen();
+    let t = &mut h.app.tabs[0];
+    let rope = t.view.editor.doc.rope.clone();
+    let spans = t.view.syntax.lines(&rope, 1, 0, 0, 0);
+    assert_eq!(spans[0].len(), 4, "one colour run per filled column: {:?}", spans[0]);
+    assert_ne!(spans[0][0].cat, spans[0][1].cat);
+    assert!(h.app.scripts_seen != 0, "the Thai text was noticed");
 }

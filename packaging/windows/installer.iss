@@ -1,7 +1,7 @@
 ; PVE Notepad Windows installer (Inno Setup 6). Build it with tools/build_installer.py, which passes
 ; AppVersion, Arch, Binary, OutDir and UpdateUrl (the same address the About dialog checks).
 ;
-; Silent use: setup.exe /VERYSILENT [/CURRENTUSER] [/DIR=...] [/TASKS="addtopath,openwith"] [/EXT=".md,.log"]
+; Silent use: setup.exe /VERYSILENT [/CURRENTUSER] [/DIR=...] [/TASKS="addtopath,openwith,contextmenu"] [/EXT=".md,.log"]
 
 #ifndef AppVersion
   #error Build with tools/build_installer.py
@@ -14,7 +14,7 @@
 #define DirectTypes ".md,.markdown,.log,.txt,.ini,.cfg,.conf,.json,.xml,.yml,.yaml,.toml"
 #define DirectDefault ".md,.log,.txt"
 ; Every type the editor knows: these list it under "Open with".
-#define KnownTypes ".txt,.text,.log,.logs,.errlog,.trace,.md,.markdown,.mdown,.rs,.c,.h,.cpp,.cc,.cxx,.hpp,.hh,.hxx,.cs,.java,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.pyw,.go,.php,.rb,.sh,.bash,.zsh,.bat,.cmd,.ps1,.psm1,.sql,.ddl,.dml,.tsql,.pgsql,.psql,.pks,.pkb,.pls,.plsql,.mysql,.mariadb,.html,.htm,.xhtml,.xml,.xsd,.xsl,.svg,.csproj,.config,.resx,.css,.json,.jsonc,.yml,.yaml,.toml,.ini,.cfg,.conf,.diff,.patch,.mk,.mak,.lua,.pl,.pm,.tex"
+#define KnownTypes ".txt,.text,.log,.logs,.errlog,.trace,.md,.markdown,.mdown,.rs,.c,.h,.cpp,.cc,.cxx,.hpp,.hh,.hxx,.cs,.java,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.pyw,.go,.php,.rb,.sh,.bash,.zsh,.bat,.cmd,.ps1,.psm1,.sql,.ddl,.dml,.tsql,.pgsql,.psql,.pks,.pkb,.pls,.plsql,.mysql,.mariadb,.html,.htm,.xhtml,.xml,.xsd,.xsl,.svg,.csproj,.config,.resx,.css,.json,.jsonc,.yml,.yaml,.toml,.ini,.cfg,.conf,.csv,.tsv,.tab,.psv,.diff,.patch,.mk,.mak,.lua,.pl,.pm,.tex"
 
 [Setup]
 AppId={{6E0C4A2B-9D51-4C8A-9B4E-1F7A3C5D2E90}
@@ -61,6 +61,7 @@ ArchitecturesInstallIn64BitMode=arm64
 Name: "addtopath"; Description: "Add to PATH (start ""notepadpve"" from a terminal)"; Flags: unchecked
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "openwith"; Description: "List {#AppName} under ""Open with"" for known text and source files"
+Name: "contextmenu"; Description: "Add ""Open with {#AppName}"" to the right-click menu of every file"
 
 [Files]
 Source: "{#Binary}"; DestDir: "{app}"; DestName: "{#ExeName}"; Flags: ignoreversion
@@ -80,6 +81,7 @@ Filename: "ms-settings:defaultapps"; Description: "Open Windows default app sett
 const
   StoreKey = 'Software\{#AppName}';
   Classes = 'Software\Classes\';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0C4A2B-9D51-4C8A-9B4E-1F7A3C5D2E90}_is1';
 
 var
   TypesPage: TInputOptionWizardPage;
@@ -174,7 +176,31 @@ begin
   end;
 end;
 
-{ ---- file type page ---- }
+{ ---- what is switched on now ---- }
+
+{ The ticked types as they are now; 'none' when there are none. }
+function CurrentTypes: String;
+var Rest, Ext, Value: String;
+begin
+  Result := '';
+  Rest := '{#DirectTypes}';
+  while Rest <> '' do begin
+    Ext := NextItem(Rest);
+    if RegQueryStringValue(HKA, Classes + Ext, '', Value) and (Value = '{#ProgId}') then begin
+      if Result <> '' then Result := Result + ',';
+      Result := Result + Ext;
+    end;
+  end;
+  if Result = '' then Result := 'none';
+end;
+
+{ An update shows what is set on this machine, also changes made later in Settings > System,
+  so that running it keeps them. Versions before this page leave no mark: their choices are remembered by setup. }
+function KeepsCurrent: Boolean;
+begin
+  Result := RegKeyExists(HKA, UninstallKey) and RegValueExists(HKA, StoreKey, 'Managed');
+end;
+
 
 procedure InitializeWizard;
 var
@@ -184,6 +210,7 @@ begin
     'Ticked types get "Open with {#AppName}" on right-click and open in it on double-click. ' +
     'Where you have already chosen another app in Windows, that choice stays.', False, True);
   Ticked := ExpandConstant('{param:EXT|}');
+  if (Ticked = '') and KeepsCurrent then Ticked := CurrentTypes;
   if Ticked = '' then Ticked := GetPreviousData('Direct', '{#DirectDefault}');
   Rest := '{#DirectTypes}';
   while Rest <> '' do begin
@@ -268,6 +295,35 @@ begin
   RegWriteExpandStringValue(EnvRoot, EnvKey, 'Path', New);
 end;
 
+{ ---- tasks of an update ---- }
+
+function OnPath: Boolean;
+var Path: String;
+begin
+  Result := RegQueryStringValue(EnvRoot, EnvKey, 'Path', Path) and
+    ((Pos(';' + Lowercase(ExpandConstant('{app}')) + ';', ';' + Lowercase(Path) + ';') > 0) or
+     (Pos(';' + Lowercase(ExpandConstant('{app}')) + '\;', ';' + Lowercase(Path) + ';') > 0));
+end;
+
+procedure SelectTask(Name: String; On: Boolean);
+begin
+  if On then WizardSelectTasks(Name) else WizardSelectTasks('!' + Name);
+end;
+
+var
+  TasksRead: Boolean;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  { Tasks named on the command line win; going back and forth keeps what was ticked here. }
+  if (CurPageID <> wpSelectTasks) or TasksRead or not KeepsCurrent then exit;
+  if (ExpandConstant('{param:TASKS|}') <> '') or (ExpandConstant('{param:MERGETASKS|}') <> '') then exit;
+  TasksRead := True;
+  SelectTask('addtopath', OnPath);
+  SelectTask('contextmenu', RegKeyExists(HKA, Classes + '*\shell\PVENotepad'));
+  SelectTask('openwith', RegValueExists(HKA, Classes + '.rs\OpenWithProgids', '{#ProgId}'));
+end;
+
 { ---- file types ---- }
 
 procedure WriteOpenCommand(Key: String);
@@ -294,16 +350,28 @@ begin
     end;
     RegDeleteKeyIfEmpty(HKA, Classes + Ext);
   end;
+  RegDeleteKeyIncludingSubkeys(HKA, Classes + '*\shell\PVENotepad');
   RegDeleteKeyIncludingSubkeys(HKA, Classes + '{#ProgId}');
   RegDeleteKeyIncludingSubkeys(HKA, Classes + 'Applications\{#ExeName}');
   RegDeleteValue(HKA, 'Software\RegisteredApplications', '{#AppName}');
   RegDeleteKeyIncludingSubkeys(HKA, StoreKey);
 end;
 
-procedure RegisterTypes(Direct: String; OpenWith: Boolean);
-var
-  Rest, Ext, Current, App, Verb: String;
+{ The "Open with" entry in the right-click menu. }
+procedure WriteVerb(Verb: String);
+var App: String;
 begin
+  App := ExpandConstant('{app}\{#ExeName}');
+  RegWriteStringValue(HKA, Verb, '', 'Open with {#AppName}');
+  RegWriteStringValue(HKA, Verb, 'Icon', App);
+  RegWriteStringValue(HKA, Verb + '\command', '', '"' + App + '" "%1"');
+end;
+
+procedure RegisterTypes(Direct: String; OpenWith, AllFiles: Boolean);
+var
+  Rest, Ext, Current, App: String;
+begin
+  if AllFiles then WriteVerb(Classes + '*\shell\PVENotepad');
   if (Direct = '') and not OpenWith then exit;
   App := ExpandConstant('{app}\{#ExeName}');
   RegWriteStringValue(HKA, Classes + '{#ProgId}', '', 'Text document ({#AppName})');
@@ -325,10 +393,8 @@ begin
   while Rest <> '' do begin
     Ext := NextItem(Rest);
     if not Listed(Ext, '{#DirectTypes}') then continue;
-    Verb := Classes + 'SystemFileAssociations\' + Ext + '\shell\PVENotepad';
-    RegWriteStringValue(HKA, Verb, '', 'Open with {#AppName}');
-    RegWriteStringValue(HKA, Verb, 'Icon', App);
-    RegWriteStringValue(HKA, Verb + '\command', '', '"' + App + '" "%1"');
+    { The entry for every file covers this one; both would show it twice. }
+    if not AllFiles then WriteVerb(Classes + 'SystemFileAssociations\' + Ext + '\shell\PVENotepad');
     if RegQueryStringValue(HKA, Classes + Ext, '', Current) and (Current <> '') and (Current <> '{#ProgId}') then
       RegWriteStringValue(HKA, StoreKey + '\Previous', Ext, Current);
     RegWriteStringValue(HKA, Classes + Ext, '', '{#ProgId}');
@@ -344,8 +410,9 @@ begin
   if CurStep <> ssPostInstall then exit;
   { An update starts clean, so unticked types and tasks are really removed. }
   UnregisterTypes;
-  RegisterTypes(DirectSelection, WizardIsTaskSelected('openwith'));
+  RegisterTypes(DirectSelection, WizardIsTaskSelected('openwith'), WizardIsTaskSelected('contextmenu'));
   SetOnPath(WizardIsTaskSelected('addtopath'));
+  RegWriteStringValue(HKA, StoreKey, 'Managed', '1');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

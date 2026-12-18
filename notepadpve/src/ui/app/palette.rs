@@ -57,6 +57,8 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
     add(v, "File", "New", "Ctrl+N", |a, _| a.new_untitled());
     add(v, "File", "Open…", "Ctrl+O", |a, c| a.open_dialog(c));
     add(v, "File", "Quick Open…", "Ctrl+P", |a, ctx| a.open_quick(ctx));
+    add(v, "File", "Import Spreadsheet…", "", |a, c| a.csv_action(super::csvview::Csv::ExcelIn, c));
+    add(v, "File", "Export Spreadsheet…", "", |a, c| a.csv_action(super::csvview::Csv::ExcelOut, c));
     add(v, "File", "Clear Recent Files and Folders", "", |a, _| {
         a.settings.recent_files.clear();
         a.settings.recent_folders.clear();
@@ -175,6 +177,18 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
     for (cmd, label, _) in super::tools::SQL_COMMANDS {
         let cmd = *cmd;
         add(v, "SQL", &format!("SQL: {label}"), "", move |a, c| a.sql_action(cmd, c));
+    }
+    for (cmd, label, _) in super::json::JSON_COMMANDS {
+        let cmd = *cmd;
+        add(v, "JSON", &format!("JSON: {label}"), "", move |a, c| a.json_action(cmd, c));
+    }
+    for (cmd, label, _) in super::csvview::CSV_COMMANDS {
+        let cmd = *cmd;
+        add(v, "CSV", &format!("CSV: {label}"), "", move |a, c| a.csv_action(cmd, c));
+    }
+    for (cmd, label) in super::json::CONVERT_COMMANDS {
+        let cmd = *cmd;
+        add(v, "Manipulation", label, "", move |a, c| a.json_action(cmd, c));
     }
     for (op, label) in super::tools::CLEAN_COMMANDS {
         let op = *op;
@@ -450,7 +464,7 @@ impl App {
         let Some(mut s) = self.shortcuts.take() else { return };
         let mut open = true;
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        egui::Window::new("Keyboard Shortcuts").open(&mut open).collapsible(false).default_width(520.0).default_height(520.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new("Keyboard Shortcuts").open(&mut open).collapsible(false).default_width(520.0).default_height(520.0).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut s.filter).hint_text("Filter…").desired_width(260.0));
                 if s.fresh {

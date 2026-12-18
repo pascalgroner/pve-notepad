@@ -54,13 +54,21 @@ fn main() {
             eprintln!("{m}\n{}", notepadpve::cli::USAGE);
             std::process::exit(2);
         }
+        Action::Integrate(item, on) => {
+            attach_parent_console();
+            if let Err(e) = notepadpve::integration::apply(item, *on) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         a @ (Action::Register | Action::Unregister) => {
             attach_parent_console();
             let register = *a == Action::Register;
-            match notepadpve::platform::set_file_association(register) {
+            match notepadpve::integration::register(register) {
                 Ok(()) if register => println!(
-                    "Registered for {}. Choose notepadpve under Settings > Default apps (opened) to make it the default.",
-                    notepadpve::platform::EXTENSIONS.join(" ")
+                    "Registered for {}. Choose PVE Notepad under Settings > Default apps (opened) to make it the default.",
+                    notepadpve::integration::EXTENSIONS.join(" ")
                 ),
                 Ok(()) => println!("File type registration removed."),
                 Err(e) => {

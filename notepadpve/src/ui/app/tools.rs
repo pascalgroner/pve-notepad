@@ -53,7 +53,7 @@ impl App {
     }
 
     /// The selected lines, or all lines without a selection; `None` in column mode.
-    fn tool_lines(&mut self) -> Option<(usize, usize, Vec<String>)> {
+    pub(super) fn tool_lines(&mut self) -> Option<(usize, usize, Vec<String>)> {
         let t = self.tabs.get(self.active)?;
         if t.view.column_mode || t.view.editor.column.is_some() {
             self.say("These commands do not work in column mode");
@@ -69,7 +69,7 @@ impl App {
     }
 
     /// Put the result of a command in place of the lines, as one undo step.
-    fn put_lines(&mut self, l1: usize, l2: usize, new: Result<Vec<String>, String>) {
+    pub(super) fn put_lines(&mut self, l1: usize, l2: usize, new: Result<Vec<String>, String>) {
         let new = match new {
             Ok(n) => n,
             Err(why) => return self.say(why),
@@ -166,7 +166,7 @@ impl App {
         let sample: Vec<String> = lines.iter().take(4).cloned().collect();
         let (mut ok, mut cancel) = (false, false);
         let title = if table.is_some() { "INSERT Statement" } else { "Insert Rows" };
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(title).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             if let Some(name) = &mut table {
                 ui.label("The first line holds the column names.");
                 ui.horizontal(|ui| {
@@ -264,10 +264,11 @@ impl App {
             return;
         }
         let (mut sql, mut clean) = (None, None);
-        egui::TopBottomPanel::top("sql_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(6.0, 1.0))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("sql_bar").frame(super::markdown::bar_panel_frame(ctx)).show(ctx, |ui| {
             egui::ScrollArea::horizontal().id_salt("sql_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let button = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(28.0, 24.0))).on_hover_text(tip).clicked();
+                    super::markdown::bar_style(ui);
+                    let button = |ui: &mut egui::Ui, text: &str, tip: &str| super::markdown::bar_button(ui, text, tip);
                     for (cmd, label, short) in SQL_COMMANDS {
                         if matches!(cmd, Sql::Plain | Sql::Rows | Sql::Convert) {
                             ui.separator();

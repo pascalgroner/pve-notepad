@@ -42,6 +42,8 @@ pub struct EditorView {
     pub md_wrap_selection: bool,
     /// Lint findings drawn as squiggles (set by the app, Markdown documents only).
     pub diagnostics: Vec<ViewDiag>,
+    /// Tooltip shown over a squiggle (the reason of a JSON error).
+    pub diag_note: String,
     /// Syntax highlighting state; the language is set by the app (auto-detect or the Language menu).
     pub syntax: crate::core::highlight::Highlighter,
     /// The user picked the language by hand (no auto-detect).
@@ -270,7 +272,7 @@ fn clip_spans(spans: &[crate::core::highlight::Span], c0: usize, c1: usize) -> V
 
 impl EditorView {
     pub fn new(editor: Editor) -> Self {
-        EditorView { editor, preedit: String::new(), follow_caret: false, top_line: 0, scroll_line: None, want_focus: true, content_width: 0.0, zoom_pct: 100, shown_zoom: 100, highlighter: None, line_numbers: false, copied: Vec::new(), completion: None, column_mode: false, markdown: false, md_wrap_selection: true, diagnostics: Vec::new(), syntax: crate::core::highlight::Highlighter::new(), lang_manual: false, highlight: true, colors: ViewColors::default(), opts: ViewOptions::default(), gutter_down: false, wrap: false, wrap_map: WrapMap::default(), wrap_cols: 0, wrap_sticky: None, fold_ends: Vec::new(), fold_rev: u64::MAX, map_on: false }
+        EditorView { editor, preedit: String::new(), follow_caret: false, top_line: 0, scroll_line: None, want_focus: true, content_width: 0.0, zoom_pct: 100, shown_zoom: 100, highlighter: None, line_numbers: false, copied: Vec::new(), completion: None, column_mode: false, markdown: false, md_wrap_selection: true, diagnostics: Vec::new(), diag_note: String::new(), syntax: crate::core::highlight::Highlighter::new(), lang_manual: false, highlight: true, colors: ViewColors::default(), opts: ViewOptions::default(), gutter_down: false, wrap: false, wrap_map: WrapMap::default(), wrap_cols: 0, wrap_sticky: None, fold_ends: Vec::new(), fold_rev: u64::MAX, map_on: false }
     }
 
     fn line_text(&self, line: usize) -> String {
@@ -798,6 +800,10 @@ impl EditorView {
                     let x0 = origin.x + r.galley.pos_from_ccursor(CCursor::new(at(a))).min.x;
                     let x1 = (origin.x + r.galley.pos_from_ccursor(CCursor::new(at(b))).min.x).max(x0 + 4.0);
                     let y = origin.y + r.vrow as f32 * row_h + row_h - 3.0;
+                    let area = egui::Rect::from_min_max(Pos2::new(x0, y - row_h + 3.0), Pos2::new(x1.max(x0 + 12.0), y + 3.0));
+                    if !self.diag_note.is_empty() && response.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.contains(p)) {
+                        egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), ui.id().with("diag_note"), |ui| ui.label(&self.diag_note));
+                    }
                     let mut pts = Vec::new();
                     let mut x = x0;
                     let mut up = false;

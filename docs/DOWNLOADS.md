@@ -7,6 +7,7 @@ archive per platform and a `SHA256SUMS` file. The newest one is at
 | System | Archive | Notes |
 | --- | --- | --- |
 | Windows 10/11, 64-bit Intel/AMD | `pve-notepad-<version>-windows-x64-setup.exe` or `...-windows-x64.zip` | installer or portable; the right choice for most PCs |
+| Windows, all installers | `pve-notepad-<version>-windows-setups.zip` | the x64, x86 and ARM64 installers in one zip, for networks that block `.exe` downloads; unzip, then run the one for your PC |
 | Windows 32-bit | `...-windows-x86-setup.exe` or `...-windows-x86.zip` | not tested by the maintainer |
 | Windows on ARM | `...-windows-arm64-setup.exe` or `...-windows-arm64.zip` | not tested by the maintainer |
 | macOS (Intel and Apple silicon) | `...-macos-universal.dmg` or `...-macos-universal.zip` | contains `PVE Notepad.app`; built by CI, little tested |
@@ -24,7 +25,7 @@ types it opens (`.md`, `.log`, `.txt` are ticked). When it starts it looks for a
 **Portable** (all systems): unpack the archive anywhere and run the program; keep the folder writable to use portable mode
 (settings, log and backups next to the program), or put it below `Program Files`/`/usr/local/bin` and the settings go to your user data folder.
 
-- **Windows:** Windows SmartScreen may warn about an unsigned program: "More info", "Run anyway". Optional: `notepadpve.exe --register-file-types` adds "Open with" entries.
+- **Windows:** Windows SmartScreen may warn about an unsigned program: "More info", "Run anyway". Optional: `notepadpve.exe --register-file-types` adds "Open with" entries and "Open with PVE Notepad" to the right-click menu (Windows 11: under "Show more options").
 - **macOS:** the app is not notarised. First start: right-click `PVE Notepad.app`, "Open", confirm; or in a terminal
   `xattr -dr com.apple.quarantine "PVE Notepad.app"`. Move it to Applications if you like.
 - **Linux:** `tar xzf pve-notepad-<version>-linux-x64.tar.gz`, run `./notepadpve`. For a menu entry copy `notepadpve.desktop` to
