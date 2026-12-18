@@ -43,6 +43,7 @@ Every version is one **GitHub release** (tag `v<version>`), so downloads are gro
 ```text
 releases/tag/v0.9.41
   pve-notepad-0.9.41-windows-x64-setup.exe
+  pve-notepad-0.9.41-windows-setups.zip      all Windows installers in one zip (for networks that block .exe)
   pve-notepad-0.9.41-windows-x64.zip
   pve-notepad-0.9.41-windows-x86.zip
   pve-notepad-0.9.41-windows-arm64.zip

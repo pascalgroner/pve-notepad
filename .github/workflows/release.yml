@@ -134,6 +134,14 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Windows installers in one zip (many companies block direct .exe downloads)
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          ls *-windows-*-setup.exe >/dev/null 2>&1 || { echo "no Windows installer to zip"; exit 1; }
+          zip -j "pve-notepad-$VERSION-windows-setups.zip" *-windows-*-setup.exe
+          unzip -l "pve-notepad-$VERSION-windows-setups.zip"
       - name: Checksums (the core platforms must be present)
         working-directory: dist
         run: |

@@ -25,7 +25,7 @@ and first-class Markdown. Free and open source (MIT).
 
 Get your system's file from the [latest release](https://github.com/pascalgroner/pve-notepad/releases/latest):
 
-- **Windows** (x64, x86, ARM64): installer `...-setup.exe` or portable `.zip`
+- **Windows** (x64, x86, ARM64): installer `...-setup.exe`, all installers in `...-windows-setups.zip` (for networks that block `.exe` downloads), or portable `.zip`
 - **macOS** (Intel and Apple silicon): disk image `.dmg` or `.zip`
 - **Linux** (x64, x86, ARM64): `.tar.gz`
 
