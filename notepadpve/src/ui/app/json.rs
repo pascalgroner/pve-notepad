@@ -239,21 +239,22 @@ impl App {
         let mut chosen = None;
         let error = self.json_error();
         let mut go = false;
-        egui::TopBottomPanel::top("json_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(6.0, 1.0))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("json_bar").frame(super::markdown::bar_panel_frame(ctx)).show(ctx, |ui| {
             egui::ScrollArea::horizontal().id_salt("json_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    super::markdown::bar_style(ui);
                     for (cmd, label, short) in JSON_COMMANDS {
                         if starts_group(*cmd) {
                             ui.separator();
                         }
-                        if ui.add(egui::Button::new(*short).frame(false).min_size(egui::vec2(28.0, 24.0))).on_hover_text(*label).clicked() {
+                        if super::markdown::bar_button(ui, *short, label) {
                             chosen = Some(*cmd);
                         }
                     }
                     if let Some((_, message)) = &error {
                         ui.separator();
                         let text = egui::RichText::new(message).color(egui::Color32::from_rgb(224, 62, 62));
-                        go = ui.add(egui::Button::new(text).frame(false)).on_hover_text("Go to the error").clicked();
+                        go = super::markdown::bar_button(ui, text, "Go to the error");
                     }
                 });
             });

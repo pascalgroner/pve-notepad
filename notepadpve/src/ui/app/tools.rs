@@ -264,10 +264,11 @@ impl App {
             return;
         }
         let (mut sql, mut clean) = (None, None);
-        egui::TopBottomPanel::top("sql_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(6.0, 1.0))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("sql_bar").frame(super::markdown::bar_panel_frame(ctx)).show(ctx, |ui| {
             egui::ScrollArea::horizontal().id_salt("sql_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let button = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(28.0, 24.0))).on_hover_text(tip).clicked();
+                    super::markdown::bar_style(ui);
+                    let button = |ui: &mut egui::Ui, text: &str, tip: &str| super::markdown::bar_button(ui, text, tip);
                     for (cmd, label, short) in SQL_COMMANDS {
                         if matches!(cmd, Sql::Plain | Sql::Rows | Sql::Convert) {
                             ui.separator();

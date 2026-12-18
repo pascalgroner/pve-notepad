@@ -2,6 +2,7 @@
 //! quoting per column, column order, a check, and SQL `INSERT` and `UPDATE` statements.
 //! No UI code; the dialogs live in `ui::app::csvview`.
 
+use super::highlight::{Cat, Span};
 use super::sqltools::{is_plain_number, Dialect};
 
 /// Delimiter and quote character of a text.
@@ -241,6 +242,44 @@ pub fn arrange(t: &Table, order: &[usize]) -> Result<Table, String> {
     Ok(Table { rows, lines: t.lines.clone() })
 }
 
+// ---- colours ----
+
+/// Colour of each column, in turn (colours come from the theme's table, so themes decide them).
+pub const RAINBOW: [Cat; 8] = [Cat::Keyword, Cat::String, Cat::Type, Cat::Number, Cat::Function, Cat::Constant, Cat::Tag, Cat::Link];
+
+/// Colour spans of one line, a colour per column; the delimiters stay plain. A quote opens a
+/// quoted field at the start of a field, so a delimiter inside quotes does not start a column.
+pub fn color_spans(line: &str, f: Format) -> Vec<Span> {
+    let ch: Vec<char> = line.trim_end_matches(['\r', '\n']).chars().collect();
+    let mut spans = Vec::new();
+    let (mut i, mut start, mut field, mut inside) = (0, 0, 0, false);
+    let mut push = |start: usize, end: usize, field: usize| {
+        if end > start {
+            spans.push(Span { start, end, cat: RAINBOW[field % RAINBOW.len()] });
+        }
+    };
+    while i < ch.len() {
+        let c = ch[i];
+        if inside {
+            if c == f.quote {
+                if ch.get(i + 1) == Some(&f.quote) {
+                    i += 1;
+                } else {
+                    inside = false;
+                }
+            }
+        } else if c == f.quote && i == start {
+            inside = true;
+        } else if c == f.delim {
+            push(start, i, field);
+            (start, field) = (i + 1, field + 1);
+        }
+        i += 1;
+    }
+    push(start, ch.len(), field);
+    spans
+}
+
 // ---- SQL ----
 
 fn is_word(s: &str) -> bool {
@@ -387,6 +426,17 @@ mod tests {
         let t = parse("a,b,c\n1,2,3", C).unwrap();
         assert_eq!(write(&arrange(&t, &[2, 0]).unwrap(), C), "c,a\n3,1");
         assert!(arrange(&parse("a,b\n1", C).unwrap(), &[0]).unwrap_err().contains("Line 2"));
+    }
+
+    #[test]
+    fn every_column_gets_the_next_colour() {
+        let spans = color_spans("a;\"b;c\";\u{e2a}\u{e38};", Format { delim: ';', quote: '"' });
+        let cats: Vec<Cat> = spans.iter().map(|s| s.cat).collect();
+        assert_eq!(cats, [RAINBOW[0], RAINBOW[1], RAINBOW[2]], "the empty last field has no span, a quoted delimiter stays inside");
+        assert_eq!((spans[1].start, spans[1].end), (2, 7));
+        assert!(color_spans("", C).is_empty());
+        let nine: Vec<Span> = color_spans("1,2,3,4,5,6,7,8,9", C);
+        assert_eq!(nine[8].cat, RAINBOW[0], "the colours repeat");
     }
 
     #[test]

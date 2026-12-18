@@ -2120,3 +2120,15 @@ fn edt18_language_menu_lists_csv_after_markdown_and_import_is_in_the_file_menu()
     let palette = super::palette::commands(&h.app);
     assert!(palette.iter().any(|e| e.name == "Import Spreadsheet…" && e.group == "File"));
 }
+
+#[test]
+fn edt18_csv_columns_are_coloured_and_other_scripts_are_noticed() {
+    let mut h = Harness::with_files(&[("a.csv", "9802;\u{e2a}\u{e38}\u{e1a}\u{e38};Czech Republic;;42\n".as_bytes())]);
+    h.screen();
+    let t = &mut h.app.tabs[0];
+    let rope = t.view.editor.doc.rope.clone();
+    let spans = t.view.syntax.lines(&rope, 1, 0, 0, 0);
+    assert_eq!(spans[0].len(), 4, "one colour run per filled column: {:?}", spans[0]);
+    assert_ne!(spans[0][0].cat, spans[0][1].cat);
+    assert!(h.app.scripts_seen != 0, "the Thai text was noticed");
+}

@@ -15,6 +15,7 @@ mod system;
 mod grep;
 mod csvview;
 mod json;
+mod scripts;
 mod jsonview;
 mod markdown;
 mod quickopen;
@@ -195,6 +196,10 @@ pub struct App {
     dialog: Option<Dialog>,
     /// The outline tree of the active JSON document, when switched on.
     json_outline: Option<jsonview::Outline>,
+    /// Tab and text revision last scanned for scripts that need a font of their own, and when.
+    script_scan: ((u64, u64), Instant),
+    /// Scripts already looked at (bits of `scripts::SCRIPTS`).
+    scripts_seen: u32,
     message: Option<String>,
     /// The message reports a failure: the status bar shows only an error indicator.
     message_error: bool,
@@ -405,6 +410,8 @@ impl App {
             own_folder: false,
             dialog: None,
             json_outline: None,
+            script_scan: ((u64::MAX, u64::MAX), Instant::now()),
+            scripts_seen: 0,
             message: None,
             message_error: false,
             message_open: false,
@@ -3391,6 +3398,7 @@ impl App {
             let v = i.viewport();
             (v.inner_rect.map_or(self.window_state.0, |r| r.width()), v.inner_rect.map_or(self.window_state.1, |r| r.height()), v.maximized.unwrap_or(false))
         });
+        self.ensure_script_fonts(ctx);
         self.tab_strip(ctx);
         self.menu_bar(ctx);
         self.message_window(ctx);
@@ -3789,6 +3797,10 @@ pub(crate) fn install_system_font(ctx: &egui::Context) {
             fonts.font_data.insert(key.into(), egui::FontData::from_owned(b));
             fallback.push(key.into());
         }
+    }
+    for (key, bytes) in scripts::loaded_fonts() {
+        fonts.font_data.insert(key.clone(), egui::FontData::from_owned(bytes));
+        fallback.push(key);
     }
     prop.push("hack".into());
     prop.extend(fallback.iter().cloned());

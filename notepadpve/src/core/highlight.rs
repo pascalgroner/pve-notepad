@@ -100,7 +100,7 @@ pub const LANGS: &[Lang] = &[
     Lang { name: "XML", syntax: "XML", exts: &["xml", "xsd", "xsl", "svg", "csproj", "config", "resx"] },
     Lang { name: "CSS", syntax: "CSS", exts: &["css"] },
     Lang { name: "JSON", syntax: "JSON", exts: &["json", "jsonc"] },
-    Lang { name: "CSV / TSV", syntax: "", exts: &["csv", "tsv", "tab", "psv"] },
+    Lang { name: "CSV / TSV", syntax: "@csv", exts: &["csv", "tsv", "tab", "psv"] },
     Lang { name: "YAML", syntax: "YAML", exts: &["yml", "yaml"] },
     Lang { name: "TOML", syntax: "", exts: &["toml"] },
     Lang { name: "INI / Config", syntax: "", exts: &["ini", "cfg", "conf"] },
@@ -271,6 +271,12 @@ impl Highlighter {
         if self.lang.and_then(|l| LANGS.get(l)).is_some_and(|l| l.syntax == "@log") {
             // Stateless: only the requested lines are scanned, whatever the file size.
             return (first..=last).map(|l| if l < total { super::logfmt::spans(&rope.line(l).to_string()) } else { Vec::new() }).collect();
+        }
+        if self.lang.and_then(|l| LANGS.get(l)).is_some_and(|l| l.syntax == "@csv") {
+            // One colour per column; the delimiter and quote character come from the first lines.
+            let head: String = (0..total.min(3)).map(|l| rope.line(l).to_string()).collect();
+            let f = super::csvtools::detect(&head);
+            return (first..=last).map(|l| if l < total { super::csvtools::color_spans(&rope.line(l).to_string(), f) } else { Vec::new() }).collect();
         }
         let Some(syntax) = self.lang.and_then(syntax_for) else { return none() };
         if rope.len_bytes() > MAX_BYTES {

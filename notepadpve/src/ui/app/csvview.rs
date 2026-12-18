@@ -600,14 +600,15 @@ impl App {
             return;
         }
         let mut chosen = None;
-        egui::TopBottomPanel::top("csv_bar").frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(6.0, 1.0))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("csv_bar").frame(super::markdown::bar_panel_frame(ctx)).show(ctx, |ui| {
             egui::ScrollArea::horizontal().id_salt("csv_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    super::markdown::bar_style(ui);
                     for (cmd, label, short) in CSV_COMMANDS {
                         if starts_group(*cmd) {
                             ui.separator();
                         }
-                        if ui.add(egui::Button::new(*short).frame(false).min_size(egui::vec2(28.0, 24.0))).on_hover_text(*label).clicked() {
+                        if super::markdown::bar_button(ui, *short, label) {
                             chosen = Some(*cmd);
                         }
                     }
