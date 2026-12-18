@@ -242,6 +242,133 @@ pub fn arrange(t: &Table, order: &[usize]) -> Result<Table, String> {
     Ok(Table { rows, lines: t.lines.clone() })
 }
 
+/// How the rows of a column are sorted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Order {
+    #[default]
+    Text,
+    /// By value; fields that are no numbers come last.
+    Number,
+}
+
+/// Sort the records by one column (a stable sort; the first record stays first when it is a header).
+pub fn sort_rows(t: &mut Table, col: usize, order: Order, descending: bool, header: bool) {
+    let skip = usize::from(header && !t.rows.is_empty());
+    let mut keyed: Vec<(Vec<Field>, usize)> = t.rows.drain(skip..).zip(t.lines.drain(skip..)).collect();
+    let cell = |r: &Vec<Field>| r.get(col).map_or(String::new(), |f| f.text.trim().to_owned());
+    match order {
+        Order::Text => keyed.sort_by(|a, b| {
+            let (x, y) = (cell(&a.0).to_lowercase(), cell(&b.0).to_lowercase());
+            if descending { y.cmp(&x) } else { x.cmp(&y) }
+        }),
+        Order::Number => keyed.sort_by(|a, b| {
+            let num = |r: &Vec<Field>| cell(r).replace(',', ".").parse::<f64>().ok().filter(|n| n.is_finite());
+            match (num(&a.0), num(&b.0)) {
+                (Some(x), Some(y)) => {
+                    let o = x.total_cmp(&y);
+                    if descending { o.reverse() } else { o }
+                }
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        }),
+    }
+    for (r, l) in keyed {
+        t.rows.push(r);
+        t.lines.push(l);
+    }
+}
+
+/// What a field is compared with when rows are filtered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Test {
+    #[default]
+    Contains,
+    Equals,
+    Starts,
+    Ends,
+    Empty,
+}
+
+pub const TESTS: [(Test, &str); 5] = [(Test::Contains, "contains"), (Test::Equals, "is"), (Test::Starts, "starts with"), (Test::Ends, "ends with"), (Test::Empty, "is empty")];
+
+/// Keep (or, with `keep` false, remove) the records whose column passes the test; `col` of `None`
+/// tests every column (one is enough). The first record stays when it is a header. Returns how
+/// many records were removed.
+pub fn filter_rows(t: &mut Table, col: Option<usize>, test: Test, needle: &str, ignore_case: bool, keep: bool, header: bool) -> usize {
+    let fold = |s: &str| if ignore_case { s.to_lowercase() } else { s.to_owned() };
+    let needle = fold(needle);
+    let passes = |f: &str| {
+        let f = fold(f);
+        match test {
+            Test::Contains => f.contains(&needle),
+            Test::Equals => f.trim() == needle.trim(),
+            Test::Starts => f.starts_with(&needle),
+            Test::Ends => f.ends_with(&needle),
+            Test::Empty => f.trim().is_empty(),
+        }
+    };
+    let before = t.rows.len();
+    let (mut rows, mut lines) = (Vec::new(), Vec::new());
+    for (i, (r, l)) in t.rows.drain(..).zip(t.lines.drain(..)).enumerate() {
+        let hit = match col {
+            Some(c) => passes(r.get(c).map_or("", |f| f.text.as_str())),
+            None => r.iter().any(|f| passes(&f.text)),
+        };
+        if (header && i == 0) || hit == keep {
+            rows.push(r);
+            lines.push(l);
+        }
+    }
+    (t.rows, t.lines) = (rows, lines);
+    before - t.rows.len()
+}
+
+/// The table with every column padded to the width of its widest field, so the columns line up
+/// in a monospace font; plain numbers are padded on the left when `right_numbers`. The last
+/// column gets no trailing blanks.
+pub fn align(t: &Table, f: Format, right_numbers: bool) -> String {
+    let cells: Vec<Vec<(String, bool)>> = t.rows.iter().map(|r| r.iter().map(|c| (field_text(c, f, Quote::Keep), !c.quoted && is_plain_number(c.text.trim()))).collect()).collect();
+    let mut widths = vec![0usize; width(t)];
+    for r in &cells {
+        for (i, (s, _)) in r.iter().enumerate() {
+            widths[i] = widths[i].max(s.chars().count());
+        }
+    }
+    let delim = f.delim.to_string();
+    cells
+        .iter()
+        .enumerate()
+        .map(|(n, r)| {
+            let first = n == 0;
+            r.iter()
+                .enumerate()
+                .map(|(i, (s, num))| {
+                    let pad = widths[i] - s.chars().count();
+                    if right_numbers && *num && !first {
+                        format!("{}{s}", " ".repeat(pad))
+                    } else if i + 1 == r.len() {
+                        s.clone()
+                    } else {
+                        format!("{s}{}", " ".repeat(pad))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(&delim)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Records with another number of fields than the first one: the first record's count and the
+/// line and count of each odd one. An unclosed quote is an error.
+pub fn odd_lines(text: &str, f: Format) -> Result<(usize, Vec<(usize, usize)>), Error> {
+    let t = parse(text, f)?;
+    let first = t.rows.first().map_or(0, Vec::len);
+    Ok((first, t.rows.iter().zip(&t.lines).filter(|(r, _)| r.len() != first).map(|(r, l)| (*l, r.len())).collect()))
+}
+
 // ---- colours ----
 
 /// Colour of each column, in turn (colours come from the theme's table, so themes decide them).
@@ -371,6 +498,46 @@ mod tests {
 
     fn texts(t: &Table) -> Vec<Vec<&str>> {
         t.rows.iter().map(|r| r.iter().map(|f| f.text.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn rows_sort_by_text_or_number_and_keep_the_header() {
+        let mut t = parse("n,v\nb,10\nA,9\nc,x\nd,2", C).unwrap();
+        sort_rows(&mut t, 0, Order::Text, false, true);
+        assert_eq!(write(&t, C), "n,v\nA,9\nb,10\nc,x\nd,2");
+        sort_rows(&mut t, 1, Order::Number, false, true);
+        assert_eq!(write(&t, C), "n,v\nd,2\nA,9\nb,10\nc,x");
+        sort_rows(&mut t, 1, Order::Number, true, true);
+        assert_eq!(write(&t, C), "n,v\nb,10\nA,9\nd,2\nc,x");
+        assert_eq!(t.lines[1], 2, "line numbers travel with their records");
+    }
+
+    #[test]
+    fn rows_are_filtered_by_column_or_anywhere() {
+        let src = "n,v\nAnn,x\nBob,\nAnna,y";
+        let mut t = parse(src, C).unwrap();
+        assert_eq!(filter_rows(&mut t, Some(0), Test::Starts, "an", true, true, true), 1);
+        assert_eq!(write(&t, C), "n,v\nAnn,x\nAnna,y");
+        let mut t = parse(src, C).unwrap();
+        assert_eq!(filter_rows(&mut t, Some(1), Test::Empty, "", false, false, true), 1);
+        assert_eq!(write(&t, C), "n,v\nAnn,x\nAnna,y");
+        let mut t = parse(src, C).unwrap();
+        filter_rows(&mut t, None, Test::Equals, "y", false, true, false);
+        assert_eq!(write(&t, C), "Anna,y");
+    }
+
+    #[test]
+    fn columns_line_up_and_numbers_go_right() {
+        let t = parse("id,name\n1,\"Ann, B\"\n200,Bo", C).unwrap();
+        assert_eq!(align(&t, C, false), "id ,name\n1  ,\"Ann, B\"\n200,Bo");
+        assert_eq!(align(&t, C, true), "id ,name\n  1,\"Ann, B\"\n200,Bo");
+        assert_eq!(parse(&align(&t, C, true), C).unwrap().rows[1][0].text.trim(), "1");
+    }
+
+    #[test]
+    fn odd_lines_name_the_records_with_other_counts() {
+        assert_eq!(odd_lines("a,b\n1\n\"x\ny\",z\n1,2,3", C).unwrap(), (2, vec![(2, 1), (5, 3)]));
+        assert!(odd_lines("a,\"b", C).is_err());
     }
 
     #[test]

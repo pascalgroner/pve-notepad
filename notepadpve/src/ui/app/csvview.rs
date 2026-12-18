@@ -4,9 +4,10 @@
 
 use super::*;
 use crate::core::csvjson::{self, Arrays};
-use crate::core::csvtools::{self, Format, Quote, DELIMS, QUOTES};
+use crate::core::csvtools::{self, Format, Order, Quote, Test, DELIMS, QUOTES, TESTS};
 use crate::core::sqltools::{Dialect, DIALECTS};
 use crate::core::xlsx;
+use crate::ui::editor_view::ViewDiag;
 
 /// The language name CSV and TSV files get.
 pub const LANGUAGE: &str = "CSV / TSV";
@@ -17,6 +18,9 @@ pub enum Csv {
     Trim,
     Quotes,
     Columns,
+    Sort,
+    Filter,
+    Align,
     Check,
     Sql,
     ToJson,
@@ -31,6 +35,9 @@ pub const CSV_COMMANDS: &[(Csv, &str, &str)] = &[
     (Csv::Trim, "Trim Columns\u{2026}", "Trim"),
     (Csv::Quotes, "Quote Columns On or Off\u{2026}", "Quotes"),
     (Csv::Columns, "Move and Remove Columns\u{2026}", "Columns"),
+    (Csv::Sort, "Sort Rows by Column\u{2026}", "Sort"),
+    (Csv::Filter, "Keep or Remove Rows\u{2026}", "Filter"),
+    (Csv::Align, "Align Columns\u{2026}", "Align"),
     (Csv::Check, "Check Fields per Line", "Check"),
     (Csv::Sql, "To SQL INSERT or UPDATE (New Tab)\u{2026}", "SQL"),
     (Csv::ToJson, "To JSON (New Tab)\u{2026}", "To JSON"),
@@ -40,7 +47,7 @@ pub const CSV_COMMANDS: &[(Csv, &str, &str)] = &[
 ];
 
 fn starts_group(c: Csv) -> bool {
-    matches!(c, Csv::Check | Csv::Sql | Csv::ExcelOut)
+    matches!(c, Csv::Sort | Csv::Check | Csv::Sql | Csv::ExcelOut)
 }
 
 /// What a command makes of the text.
@@ -69,6 +76,17 @@ pub(super) struct State {
     table: String,
     update: bool,
     dialect: Dialect,
+    /// Sort, filter and align settings.
+    col: usize,
+    any_col: bool,
+    number: bool,
+    desc: bool,
+    header: bool,
+    test: Test,
+    needle: String,
+    ignore_case: bool,
+    keep: bool,
+    right_numbers: bool,
     flatten: bool,
     arrays: u8,
     sep: String,
@@ -104,6 +122,16 @@ impl State {
             table: "table_name".into(),
             update: false,
             dialect,
+            col: 0,
+            any_col: false,
+            number: false,
+            desc: false,
+            header: true,
+            test: Test::Contains,
+            needle: String::new(),
+            ignore_case: true,
+            keep: true,
+            right_numbers: true,
             flatten: true,
             arrays: 0,
             sep: "|".into(),
@@ -153,7 +181,7 @@ impl State {
 
     /// The first lines of the result, made again only when a setting changed.
     fn preview(&mut self) -> &[String] {
-        let key = format!("{:?}", ((self.from, self.to, &self.on, &self.order, &self.quotes, self.inside), (&self.table, self.update, self.dialect), (self.flatten, self.arrays, &self.sep, self.unflatten, self.split, self.sheet_at)));
+        let key = format!("{:?}", ((self.from, self.to, &self.on, &self.order, &self.quotes, self.inside), (&self.table, self.update, self.dialect), (self.flatten, self.arrays, &self.sep, self.unflatten, self.split, self.sheet_at), (self.col, self.any_col, self.number, self.desc, self.header, self.test, &self.needle, self.ignore_case, self.keep, self.right_numbers)));
         if self.preview.0 != key {
             let whole = matches!(self.kind, Csv::ToJson | Csv::FromJson | Csv::ExcelIn);
             let result = if whole && self.text.len() > 200_000 && self.kind != Csv::ExcelIn {
@@ -191,6 +219,22 @@ impl State {
                 }
                 (Output::Replace(csvtools::write(&csvtools::arrange(&table(text)?, &order)?, self.from)), "Columns arranged".into())
             }
+            Csv::Sort => {
+                let mut t = table(text)?;
+                let order = if self.number { Order::Number } else { Order::Text };
+                csvtools::sort_rows(&mut t, self.col, order, self.desc, self.header);
+                (Output::Replace(csvtools::write(&t, self.from)), "Rows sorted".into())
+            }
+            Csv::Filter => {
+                let mut t = table(text)?;
+                let col = (!self.any_col).then_some(self.col);
+                let n = csvtools::filter_rows(&mut t, col, self.test, &self.needle, self.ignore_case, self.keep, self.header);
+                if t.rows.is_empty() && n > 0 && !self.header {
+                    return Err("No row would be left".into());
+                }
+                (Output::Replace(csvtools::write(&t, self.from)), format!("{n} rows removed"))
+            }
+            Csv::Align => (Output::Replace(csvtools::align(&table(text)?, self.from, self.right_numbers)), "Columns aligned".into()),
             Csv::Sql => {
                 let t = table(text)?;
                 let out = if self.update { csvtools::sql_update(&t, &self.table, &self.on, self.dialect)? } else { csvtools::sql_insert(&t, &self.table, self.dialect)? };
@@ -241,6 +285,21 @@ fn format_choice(ui: &mut egui::Ui, label: &str, f: &mut Format) {
     });
 }
 
+/// A drop-down with the column names.
+fn column_choice(ui: &mut egui::Ui, label: &str, names: &[String], col: &mut usize) {
+    ui.horizontal(|ui| {
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        *col = (*col).min(names.len().saturating_sub(1));
+        egui::ComboBox::from_id_salt(("csvcol", label)).selected_text(names.get(*col).cloned().unwrap_or_default()).show_ui(ui, |ui| {
+            for (i, n) in names.iter().enumerate() {
+                ui.selectable_value(col, i, n);
+            }
+        });
+    });
+}
+
 fn all_none(ui: &mut egui::Ui, on: &mut [bool]) {
     ui.horizontal(|ui| {
         if ui.small_button("All").clicked() {
@@ -266,6 +325,9 @@ fn dialog_title(k: Csv) -> &'static str {
         Csv::Trim => "Trim Columns",
         Csv::Quotes => "Quote Columns On or Off",
         Csv::Columns => "Move and Remove Columns",
+        Csv::Sort => "Sort Rows",
+        Csv::Filter => "Keep or Remove Rows",
+        Csv::Align => "Align Columns",
         Csv::Sql => "CSV to SQL",
         Csv::ToJson => "CSV to JSON",
         Csv::FromJson => "JSON to CSV",
@@ -280,10 +342,56 @@ impl App {
         self.tabs.get(self.active).is_some_and(|t| t.view.syntax.language().is_some_and(|i| crate::core::highlight::LANGS[i].name == LANGUAGE))
     }
 
+    /// Mark the lines of the active CSV tab whose number of fields differs from the first line;
+    /// `false` for other tabs.
+    pub(super) fn refresh_csv_check(&mut self, ctx: &egui::Context) -> bool {
+        const LIMIT: usize = 2_000_000;
+        const MARKS: usize = 300;
+        let csv = self.active_is_csv();
+        let Some(t) = self.tabs.get_mut(self.active) else { return false };
+        if !csv {
+            if t.csv_rev.take().is_some() {
+                t.view.diagnostics.clear();
+                t.view.diag_note.clear();
+            }
+            return false;
+        }
+        let rev = t.view.editor.revision();
+        if t.csv_rev == Some(rev) || t.loading.is_some() {
+            return true;
+        }
+        let pause = Duration::from_millis(250);
+        if t.csv_rev.is_some() && t.last_change.elapsed() < pause {
+            ctx.request_repaint_after(pause - t.last_change.elapsed());
+            return true;
+        }
+        t.lint = None;
+        t.csv_rev = Some(rev);
+        t.view.diagnostics.clear();
+        t.view.diag_note.clear();
+        let ed = &t.view.editor;
+        if ed.len() <= LIMIT {
+            let text = ed.text();
+            let f = csvtools::detect(&text);
+            let mark = |line: usize, sev: u8| {
+                let row = (line - 1).min(ed.line_count() - 1);
+                ViewDiag { line: row, c0: 0, c1: (ed.line_end(row) - ed.line_start(row)).max(1), sev }
+            };
+            let (marks, note) = match csvtools::odd_lines(&text, f) {
+                Ok((first, odd)) => (odd.iter().take(MARKS).map(|&(l, _)| mark(l, 1)).collect(), format!("Not {first} fields like the first line")),
+                Err(e) => (vec![mark(e.line, 0)], format!("Line {}: {}", e.line, e.what)),
+            };
+            t.view.diagnostics = marks;
+            t.view.diag_note = note;
+        }
+        ctx.request_repaint();
+        true
+    }
+
     /// Run a CSV command: the selection, else the whole document, is what it works on.
     pub(super) fn csv_action(&mut self, cmd: Csv, ctx: &egui::Context) {
         ctx.request_repaint();
-        if matches!(cmd, Csv::Convert | Csv::Trim | Csv::Quotes | Csv::Columns) && self.preview_mode(ctx) == "preview" {
+        if matches!(cmd, Csv::Convert | Csv::Trim | Csv::Quotes | Csv::Columns | Csv::Sort | Csv::Filter | Csv::Align) && self.preview_mode(ctx) == "preview" {
             return self.say(crate::ui::keys("Switch to the source to edit (Ctrl+Shift+U)"));
         }
         // Importing a spreadsheet needs no text; every other command works on the selection or all.
@@ -457,6 +565,48 @@ impl App {
                     if let Some((a, b)) = swap {
                         st.order.swap(a, b);
                     }
+                }
+                Csv::Sort => {
+                    let st = &mut *st;
+                    column_choice(ui, "Column:", &st.names, &mut st.col);
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut st.number, false, "Text (A to Z, case ignored)");
+                        ui.radio_value(&mut st.number, true, "Number");
+                    });
+                    ui.checkbox(&mut st.desc, "Descending");
+                    ui.checkbox(&mut st.header, "First line is the header and stays on top");
+                }
+                Csv::Filter => {
+                    let st = &mut *st;
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut st.keep, true, "Keep rows");
+                        ui.radio_value(&mut st.keep, false, "Remove rows");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("where");
+                        ui.add_enabled_ui(!st.any_col, |ui| {
+                            let names = st.names.clone();
+                            column_choice(ui, "", &names, &mut st.col);
+                        });
+                        ui.checkbox(&mut st.any_col, "any column");
+                    });
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("csvtest").selected_text(TESTS.iter().find(|t| t.0 == st.test).map_or("", |t| t.1)).show_ui(ui, |ui| {
+                            for (t, name) in TESTS {
+                                ui.selectable_value(&mut st.test, t, name);
+                            }
+                        });
+                        let r = ui.add_enabled(st.test != Test::Empty, egui::TextEdit::singleline(&mut st.needle).desired_width(220.0));
+                        if st.fresh {
+                            r.request_focus();
+                        }
+                    });
+                    ui.checkbox(&mut st.ignore_case, "Ignore case");
+                    ui.checkbox(&mut st.header, "First line is the header and always stays");
+                }
+                Csv::Align => {
+                    ui.checkbox(&mut st.right_numbers, "Numbers line up on the right");
+                    ui.weak("Pads the fields with spaces. Trim Columns takes the spaces away again.");
                 }
                 Csv::Sql => {
                     let st = &mut *st;
@@ -646,6 +796,23 @@ mod tests {
         assert_eq!(replaced(&st, &st.text), "c,a\n3,1");
         st.on.fill(false);
         assert!(st.run("a").is_err());
+    }
+
+    #[test]
+    fn sort_filter_and_align_work_on_the_chosen_column() {
+        let mut st = state(Csv::Sort, "n,v\nb,2\na,10");
+        st.col = 1;
+        st.number = true;
+        st.desc = true;
+        assert_eq!(replaced(&st, &st.text), "n,v\na,10\nb,2");
+        let mut st = state(Csv::Filter, "n,v\nb,2\na,10");
+        st.col = 0;
+        st.needle = "A".into();
+        assert_eq!(replaced(&st, &st.text), "n,v\na,10");
+        st.keep = false;
+        assert_eq!(replaced(&st, &st.text), "n,v\nb,2");
+        let st = state(Csv::Align, "n,v\nbb,2\na,10");
+        assert_eq!(replaced(&st, &st.text), "n ,v\nbb, 2\na ,10");
     }
 
     #[test]

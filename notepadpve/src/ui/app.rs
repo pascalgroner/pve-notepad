@@ -121,6 +121,8 @@ struct Tab {
     lint: Option<markdown::LintState>,
     /// The error marks of a JSON tab.
     json_check: jsonview::Check,
+    /// Text revision the CSV line marks were made for.
+    csv_rev: Option<u64>,
     follower: Option<Follower>,
     banner: Option<Banner>,
     mru: u64,
@@ -314,6 +316,7 @@ impl Tab {
             follow: false,
             lint: None,
             json_check: Default::default(),
+            csv_rev: None,
             follower: None,
             banner: None,
             mru: 0,

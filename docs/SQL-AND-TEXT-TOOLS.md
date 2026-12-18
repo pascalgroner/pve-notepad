@@ -66,7 +66,8 @@ Xyz        'Xyz'           3        3
 - [ ] TXT-10 Report of unusual characters
 - [ ] XML tools
 - [x] CSV-1 CSV and TSV tools: format, trim, quotes per column, column order, check, SQL INSERT and UPDATE, JSON both ways, Excel files (EDT-18)
-- [ ] CSV-2 Later: sort rows by a column, filter rows, align columns, table view, mark rows with a wrong number of fields while typing
+- [x] CSV-2 Sort rows by a column, keep or remove rows, align columns, lines with a wrong number of fields marked while typing (EDT-18)
+- [ ] CSV-3 Later: table view (grid) of a CSV tab, find duplicate rows, split or merge columns
 - [x] JSON-1 Format, minify, sort names, validate, path, string escaping, comments, JSON Lines (EDT-16)
 
 ### JSON proposals

@@ -2093,6 +2093,22 @@ fn edt18_csv_tools_change_the_text_in_place() {
 }
 
 #[test]
+fn edt18_csv_rows_are_sorted_and_odd_lines_are_marked_while_typing() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"n,v\nb,2\na,10\nc\n")]);
+    let ctx = h.ctx.clone();
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.screen();
+    let marked: Vec<usize> = h.app.tabs[0].view.diagnostics.iter().map(|d| d.line).collect();
+    assert_eq!(marked, [3], "the line with one field is marked");
+    h.app.csv_action(Csv::Sort, &ctx);
+    assert!(h.screen().contains("Descending"));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.text(), "n,v\na,10\nb,2\nc\n");
+}
+
+#[test]
 fn edt18_csv_check_goes_to_the_line_and_sql_opens_a_new_tab() {
     use super::csvview::Csv;
     let mut h = Harness::with_files(&[("a.csv", b"id,name\n1,Ann\n2\n")]);
