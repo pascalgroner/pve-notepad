@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::core::csvjson::{self, Arrays};
+use crate::core::settings::CsvPrefs;
 use crate::core::csvtools::{self, Format, Order, Quote, Test, DELIMS, QUOTES, TESTS};
 use crate::core::sqltools::{Dialect, DIALECTS};
 use crate::core::xlsx;
@@ -149,6 +150,43 @@ impl State {
         }
     }
 
+    /// Take over the choices kept from the last use.
+    fn load(&mut self, p: &CsvPrefs) {
+        let write = Format { delim: p.delim, quote: p.quote };
+        if self.kind != Csv::Convert || write != self.from {
+            self.to = write;
+        }
+        (self.header, self.ignore_case, self.right_numbers, self.number, self.desc, self.inside) = (p.header, p.ignore_case, p.right_numbers, p.number_sort, p.descending, p.inside);
+        (self.flatten, self.unflatten, self.split, self.arrays, self.sep, self.bold) = (p.flatten, p.unflatten, p.split, p.arrays, p.separator.clone(), p.bold);
+    }
+
+    /// The choices to keep: only those of the dialog's own kind change, the rest stay as they were.
+    fn keep(&self, mut p: CsvPrefs) -> CsvPrefs {
+        match self.kind {
+            Csv::Convert | Csv::ExcelIn => (p.delim, p.quote) = (self.to.delim, self.to.quote),
+            Csv::FromJson => {
+                (p.delim, p.quote) = (self.to.delim, self.to.quote);
+                (p.flatten, p.arrays) = (self.flatten, self.arrays);
+                if !self.sep.is_empty() {
+                    p.separator = self.sep.clone();
+                }
+            }
+            Csv::Trim => p.inside = self.inside,
+            Csv::Sort => (p.header, p.number_sort, p.descending) = (self.header, self.number, self.desc),
+            Csv::Filter => (p.header, p.ignore_case) = (self.header, self.ignore_case),
+            Csv::Align => p.right_numbers = self.right_numbers,
+            Csv::ToJson => {
+                (p.unflatten, p.split) = (self.unflatten, self.split);
+                if !self.sep.is_empty() {
+                    p.separator = self.sep.clone();
+                }
+            }
+            Csv::ExcelOut => p.bold = self.bold,
+            Csv::Quotes | Csv::Columns | Csv::Sql | Csv::Check => {}
+        }
+        p
+    }
+
     /// Column names for the current read format; resets the per-column choices when it changes.
     fn refresh_names(&mut self) {
         if self.names_for == Some(self.from) {
@@ -175,6 +213,15 @@ impl State {
         self.quotes = vec![Quote::Keep; n];
     }
 
+    /// The format of the preview lines, when they are CSV text that can be coloured by column.
+    fn preview_format(&self) -> Option<Format> {
+        match self.kind {
+            Csv::Sql | Csv::ToJson | Csv::ExcelOut | Csv::Check => None,
+            Csv::Convert | Csv::FromJson | Csv::ExcelIn => Some(self.to),
+            _ => Some(self.from),
+        }
+    }
+
     fn reads(&self) -> bool {
         !matches!(self.kind, Csv::FromJson | Csv::ExcelIn)
     }
@@ -187,11 +234,11 @@ impl State {
             let result = if whole && self.text.len() > 200_000 && self.kind != Csv::ExcelIn {
                 Err("The text is too large for a preview".to_owned())
             } else {
-                let sample = if whole { self.text.clone() } else { first_lines(&self.text, 4) };
+                let sample = if whole { self.text.clone() } else { first_lines(&self.text, 5) };
                 self.run(&sample)
             };
             let lines = match result {
-                Ok((Output::Replace(t) | Output::New(t, _), _)) => t.lines().take(4).map(|l| l.chars().take(90).collect()).collect(),
+                Ok((Output::Replace(t) | Output::New(t, _), _)) => t.lines().take(5).map(|l| l.chars().take(400).collect()).collect(),
                 Ok(_) => Vec::new(),
                 Err(e) => vec![e],
             };
@@ -283,6 +330,30 @@ fn format_choice(ui: &mut egui::Ui, label: &str, f: &mut Format) {
             ui.radio_value(&mut f.quote, c, name);
         }
     });
+}
+
+/// One preview line, every column in its own colour (as in the editor).
+fn coloured(ui: &egui::Ui, line: &str, f: Format, palette: &[egui::Color32; 15]) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let plain = ui.visuals().text_color();
+    let mut at: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
+    at.push(line.len());
+    let mut job = egui::text::LayoutJob { text: line.to_owned(), ..Default::default() };
+    let mut pos = 0;
+    let mut section = |a: usize, b: usize, colour: egui::Color32| {
+        if b > a {
+            job.sections.push(egui::text::LayoutSection { leading_space: 0.0, byte_range: a..b, format: egui::TextFormat { font_id: font.clone(), color: colour, ..Default::default() } });
+        }
+    };
+    for sp in csvtools::color_spans(line, f) {
+        let (a, b) = (at[sp.start.min(at.len() - 1)].max(pos), at[sp.end.min(at.len() - 1)].max(pos));
+        section(pos, a, plain);
+        section(a, b, if sp.cat == crate::core::highlight::Cat::Plain { plain } else { palette[sp.cat.index()] });
+        pos = b;
+    }
+    section(pos, line.len(), plain);
+    job.wrap.max_width = f32::INFINITY;
+    job
 }
 
 /// A drop-down with the column names.
@@ -421,6 +492,7 @@ impl App {
         }
         let file_name = self.tabs.get(self.active).map(Tab::name).unwrap_or_default();
         let mut st = State::new(cmd, text, self.dialect(self.active), file_name);
+        st.load(&self.settings.csv);
         if cmd == Csv::ExcelIn {
             let mut d = rfd::FileDialog::new().set_title("Import Excel File").add_filter("Excel", &["xlsx", "xlsm"]);
             if let Some(dir) = self.tabs.get(self.active).and_then(|t| t.path.as_deref()).and_then(Path::parent) {
@@ -430,9 +502,6 @@ impl App {
             if let Err(why) = self.load_book(&mut st, &path) {
                 return self.fail(why);
             }
-        }
-        if cmd == Csv::FromJson {
-            st.to = Format::default();
         }
         self.dialog = Some(Dialog::Csv(Box::new(st)));
     }
@@ -488,9 +557,10 @@ impl App {
 
     pub(super) fn csv_dialog(&mut self, ctx: &egui::Context, mut st: Box<State>) {
         st.refresh_names();
+        let palette = self.view_colors.syntax;
         let (mut ok, mut cancel) = (false, false);
         let red = egui::Color32::from_rgb(220, 90, 90);
-        egui::Window::new(dialog_title(st.kind)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(dialog_title(st.kind)).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.set_max_width(560.0);
             if st.reads() {
                 format_choice(ui, "Text is:", &mut st.from);
@@ -686,9 +756,15 @@ impl App {
             if st.kind != Csv::ExcelOut {
                 ui.separator();
                 ui.label("Preview:");
-                for l in st.preview() {
-                    ui.monospace(l);
-                }
+                let colours = st.preview_format();
+                egui::ScrollArea::horizontal().id_salt("csv_preview").show(ui, |ui| {
+                    for l in st.preview() {
+                        match colours {
+                            Some(f) => ui.add(egui::Label::new(coloured(ui, l, f, &palette)).wrap_mode(egui::TextWrapMode::Extend)),
+                            None => ui.add(egui::Label::new(egui::RichText::new(l.as_str()).monospace()).wrap_mode(egui::TextWrapMode::Extend)),
+                        };
+                    }
+                });
             }
             if let Some(e) = &st.error {
                 ui.colored_label(red, e);
@@ -713,6 +789,7 @@ impl App {
         if ok {
             match self.csv_apply(&st) {
                 Ok(()) => {
+                    self.settings.csv = st.keep(self.settings.csv.clone());
                     if let Some(t) = self.tabs.get_mut(self.active) {
                         t.view.want_focus = true;
                     }
@@ -754,7 +831,7 @@ impl App {
             egui::ScrollArea::horizontal().id_salt("csv_scroll").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     super::markdown::bar_style(ui);
-                    for (cmd, label, short) in CSV_COMMANDS {
+                    for (cmd, label, short) in CSV_COMMANDS.iter().filter(|c| !matches!(c.0, Csv::ToJson | Csv::FromJson | Csv::ExcelOut | Csv::ExcelIn)) {
                         if starts_group(*cmd) {
                             ui.separator();
                         }

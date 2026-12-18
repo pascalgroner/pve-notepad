@@ -166,7 +166,7 @@ impl App {
         let sample: Vec<String> = lines.iter().take(4).cloned().collect();
         let (mut ok, mut cancel) = (false, false);
         let title = if table.is_some() { "INSERT Statement" } else { "Insert Rows" };
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(title).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             if let Some(name) = &mut table {
                 ui.label("The first line holds the column names.");
                 ui.horizontal(|ui| {

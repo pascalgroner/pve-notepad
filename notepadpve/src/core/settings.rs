@@ -68,11 +68,41 @@ pub struct Settings {
     pub recent_folders: Vec<String>,
     pub quick_open_subfolders: bool,
     pub quick_open_contents: bool,
+    /// What the CSV dialogs offered last time.
+    pub csv: CsvPrefs,
+}
+
+/// The choices of the CSV and TSV dialogs, kept for the next use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CsvPrefs {
+    /// Delimiter and quote character to write.
+    pub delim: char,
+    pub quote: char,
+    pub header: bool,
+    pub ignore_case: bool,
+    pub right_numbers: bool,
+    pub number_sort: bool,
+    pub descending: bool,
+    pub inside: bool,
+    pub flatten: bool,
+    pub unflatten: bool,
+    pub split: bool,
+    /// 0 JSON text, 1 one field, 2 one line per element.
+    pub arrays: u8,
+    pub separator: String,
+    pub bold: bool,
+}
+
+impl Default for CsvPrefs {
+    fn default() -> Self {
+        CsvPrefs { delim: ',', quote: '"', header: true, ignore_case: true, right_numbers: true, number_sort: false, descending: false, inside: false, flatten: true, unflatten: true, split: false, arrays: 0, separator: "|".into(), bold: true }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { zoom: 100, ask_on_close: true, markdown_view: "source".into(), restore_session: true, backup_delay_ms: 3000, backup_max_interval_s: 30, default_encoding: "utf-8".into(), theme: "system".into(), title_format: "name_folder".into(), line_numbers: false, highlight_syntax: true, file_watch: "ask".into(), word_wrap: false, single_instance: true, update_url: DEFAULT_UPDATE_URL.into(), indent_guides: true, match_braces: true, folding: true, markdown_lint: true, markdown_wrap_selection: true, show_whitespace: false, show_eol: false, highlight_current_line: false, mark_occurrences: true, long_line_column: 0, window_w: 0.0, window_h: 0.0, window_maximized: false, favorite_folders: Vec::new(), recent_files: Vec::new(), recent_folders: Vec::new(), quick_open_subfolders: false, quick_open_contents: false }
+        Settings { zoom: 100, ask_on_close: true, markdown_view: "source".into(), restore_session: true, backup_delay_ms: 3000, backup_max_interval_s: 30, default_encoding: "utf-8".into(), theme: "system".into(), title_format: "name_folder".into(), line_numbers: false, highlight_syntax: true, file_watch: "ask".into(), word_wrap: false, single_instance: true, update_url: DEFAULT_UPDATE_URL.into(), indent_guides: true, match_braces: true, folding: true, markdown_lint: true, markdown_wrap_selection: true, show_whitespace: false, show_eol: false, highlight_current_line: false, mark_occurrences: true, long_line_column: 0, window_w: 0.0, window_h: 0.0, window_maximized: false, favorite_folders: Vec::new(), recent_files: Vec::new(), recent_folders: Vec::new(), quick_open_subfolders: false, quick_open_contents: false, csv: CsvPrefs::default() }
     }
 }
 
@@ -114,6 +144,17 @@ impl Settings {
         self.window_h = self.window_h.min(10_000.0);
         if encoding_rs::Encoding::for_label(self.default_encoding.as_bytes()).is_none() {
             self.default_encoding = "utf-8".into();
+        }
+        let c = &mut self.csv;
+        if ![',', ';', '\t', '|'].contains(&c.delim) {
+            c.delim = ',';
+        }
+        if !['"', '\''].contains(&c.quote) {
+            c.quote = '"';
+        }
+        c.arrays = c.arrays.min(2);
+        if c.separator.is_empty() || c.separator.chars().count() > 8 {
+            c.separator = "|".into();
         }
         self.favorite_folders.truncate(MAX_FAVORITES);
         self.recent_files.truncate(MAX_RECENT);

@@ -1755,6 +1755,10 @@ impl App {
                         ui.close_menu();
                         self.csv_action(csvview::Csv::ExcelIn, ctx);
                     }
+                    if ui.add(mi("Export Spreadsheet\u{2026}", "")).clicked() {
+                        ui.close_menu();
+                        self.csv_action(csvview::Csv::ExcelOut, ctx);
+                    }
                     submenu(ui, "Save with encoding", |ui| {
                         for (label, name, bom) in ENCODINGS {
                             if ui.button(*label).clicked() {
@@ -2708,7 +2712,7 @@ impl App {
         let title = if self.message_error { "Error" } else { "Information" };
         let (mut open, mut dismiss) = (true, false);
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        egui::Window::new(title).id(egui::Id::new("status_details")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(title).id(egui::Id::new("status_details")).open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.add(egui::Label::new(&msg).wrap().selectable(true));
             ui.add_space(8.0);
@@ -2726,7 +2730,7 @@ impl App {
         let mut open_file: Option<PathBuf> = None;
         let mut reload = false;
         let mut reset = false;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).default_size([640.0, 420.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new("Settings").open(&mut open).collapsible(false).default_size([640.0, 420.0]).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Search");
                 ui.add(egui::TextEdit::singleline(&mut ui_state.filter).desired_width(220.0).hint_text("filter settings"));
@@ -2942,7 +2946,7 @@ impl App {
             Dialog::Csv(_) => {}
             Dialog::CloseTab(id) => {
                 let name = self.index_of(*id).map(|i| self.tabs[i].name()).unwrap_or_default();
-                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label(format!("Save changes to {name}?"));
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
@@ -2980,7 +2984,7 @@ impl App {
                 let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
                 let lines = self.tabs.get(self.active).map_or(1, |t| t.view.editor.line_count());
                 let current = self.tabs.get(self.active).map_or(1, |t| t.view.editor.line_of(t.view.editor.sel.head) + 1);
-                egui::Window::new("Go to Line").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Go to Line").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label(format!("Line number, or line:column (1 to {lines}, now {current})"));
                     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
                     if fresh {
@@ -3035,7 +3039,7 @@ impl App {
                     let lines: Vec<String> = (l1..=l2.min(l1 + 2)).map(|l| e.doc.rope.slice(e.line_start(l)..e.line_end(l)).to_string()).collect();
                     crate::core::textops::modify_lines(&lines, l1 + 1, &prefix, &append)
                 });
-                egui::Window::new("Modify Lines").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Modify Lines").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label("Text added at the start and end of every selected line.");
                     ui.label("Placeholders: $(I) $(0I) count from 0, $(N) $(0N) count from 1, $(L) $(0L) line number (0 = zero padded). Only the first one in each field is used.");
                     ui.horizontal(|ui| {
@@ -3082,7 +3086,7 @@ impl App {
             }
             Dialog::Align { mode } => {
                 let mut mode = *mode;
-                egui::Window::new("Align Lines").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Align Lines").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     for (m, label) in [
                         (AlignMode::Left, "Left"),
                         (AlignMode::Right, "Right"),
@@ -3132,7 +3136,7 @@ impl App {
             }
             Dialog::Wrap { text, error, fresh } => {
                 let (mut text, error, fresh) = (text.clone(), error.clone(), *fresh);
-                egui::Window::new("Wrap to Column").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Wrap to Column").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label("Hard-wrap the selected lines so none is longer than this many characters:");
                     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0));
                     if fresh {
@@ -3172,7 +3176,7 @@ impl App {
             }
             Dialog::EncloseWith { before, after, fresh } => {
                 let (mut before, mut after, fresh) = (before.clone(), after.clone(), *fresh);
-                egui::Window::new("Enclose Selection").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Enclose Selection").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Before:");
                         let r = ui.add(egui::TextEdit::singleline(&mut before).desired_width(200.0));
@@ -3212,7 +3216,7 @@ impl App {
             }
             Dialog::InsertTag { text, fresh } => {
                 let (mut text, fresh) = (text.clone(), *fresh);
-                egui::Window::new("Insert Tag").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Insert Tag").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     ui.label("Tag name and attributes, e.g.  a href=\"x\"  (the closing tag is added):");
                     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0));
                     if fresh {
@@ -3249,7 +3253,7 @@ impl App {
             Dialog::Exit(reason) => {
                 let reason = reason.clone();
                 let dirty: Vec<String> = self.tabs.iter().filter(|t| t.dirty()).map(Tab::name).collect();
-                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                egui::Window::new("Unsaved changes").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
                     if reason.is_empty() {
                         ui.label("Save changes before closing?");
                     } else {
@@ -3425,6 +3429,8 @@ impl App {
             egui::SidePanel::right("md_preview").resizable(true).default_width(half).width_range(200.0..=(half * 1.6).max(201.0)).frame(egui::Frame::none().fill(self.editor_bg)).show(ctx, |ui| self.show_preview(ui, a, true));
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(self.editor_bg)).show(ctx, |ui| {
+            let area = ui.max_rect();
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("content_area"), area));
             let t = &mut self.tabs[a];
             if let (Some(l), true) = (&t.loading, t.view.editor.is_empty()) {
                 let done = l.progress.load(Ordering::Relaxed);
@@ -3570,6 +3576,16 @@ const MENU_ENTRY_PAD: f32 = 14.0;
 
 fn menu_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(egui::Margin { left: EDGE - MENU_PAD, right: 6.0, top: 2.0, bottom: 2.0 })
+}
+
+/// The area under the menu and the bars, where dialogs are centred; the whole window before the
+/// first frame has laid it out.
+fn content_area(ctx: &egui::Context) -> egui::Rect {
+    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("content_area"))).filter(|r| r.width() > 50.0 && r.height() > 50.0).unwrap_or_else(|| ctx.screen_rect())
+}
+
+fn content_center(ctx: &egui::Context) -> egui::Pos2 {
+    content_area(ctx).center()
 }
 
 /// A menu with its entries. A submenu without room to the right opens over its parent, so it is

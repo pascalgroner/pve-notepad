@@ -2093,6 +2093,24 @@ fn edt18_csv_tools_change_the_text_in_place() {
 }
 
 #[test]
+fn edt18_csv_choices_are_kept_and_the_bar_keeps_to_text_commands() {
+    use super::csvview::Csv;
+    let mut h = Harness::with_files(&[("a.csv", b"id,name\n1,Ann\n")]);
+    let ctx = h.ctx.clone();
+    let screen = h.screen();
+    assert!(screen.contains("Sort") && !screen.contains("To Excel") && !screen.contains("From JSON"), "{screen}");
+    h.app.csv_action(Csv::Convert, &ctx);
+    h.screen();
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.app.settings.csv.delim, ';', "the delimiter written last is kept");
+    h.app.settings.csv.delim = '\t';
+    h.app.csv_action(Csv::FromJson, &ctx);
+    h.screen();
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.app.settings.csv.delim, '\t', "cancel keeps what was there");
+}
+
+#[test]
 fn edt18_csv_rows_are_sorted_and_odd_lines_are_marked_while_typing() {
     use super::csvview::Csv;
     let mut h = Harness::with_files(&[("a.csv", b"n,v\nb,2\na,10\nc\n")]);
@@ -2135,6 +2153,7 @@ fn edt18_language_menu_lists_csv_after_markdown_and_import_is_in_the_file_menu()
     assert!(names.iter().all(|n| LANGS.iter().any(|l| l.name == *n)));
     let palette = super::palette::commands(&h.app);
     assert!(palette.iter().any(|e| e.name == "Import Spreadsheet…" && e.group == "File"));
+    assert!(palette.iter().any(|e| e.name == "Export Spreadsheet…" && e.group == "File"));
 }
 
 #[test]

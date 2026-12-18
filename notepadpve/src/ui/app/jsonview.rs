@@ -200,7 +200,7 @@ impl App {
 
     pub(super) fn json_query_dialog(&mut self, ctx: &egui::Context, mut path: String, mut error: Option<String>, fresh: bool) {
         let (mut ok, mut cancel) = (false, false);
-        egui::Window::new("Query by Path").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new("Query by Path").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.label("Examples: $.items[0].name    items[*].id    ..price");
             let r = ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0));
             if fresh {
@@ -254,7 +254,7 @@ impl App {
 
     pub(super) fn json_compare_dialog(&mut self, ctx: &egui::Context, mut other: u64) {
         let (mut ok, mut cancel) = (false, false);
-        egui::Window::new("Compare JSON").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new("Compare JSON").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).fixed_pos(content_center(ctx)).constrain_to(content_area(ctx)).show(ctx, |ui| {
             ui.label("Compare this document with:");
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for (i, t) in self.tabs.iter().enumerate() {
