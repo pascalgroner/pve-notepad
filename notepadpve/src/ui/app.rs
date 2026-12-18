@@ -1738,6 +1738,10 @@ impl App {
                             }
                         }
                     });
+                    if ui.add(mi("Import Spreadsheet\u{2026}", "")).clicked() {
+                        ui.close_menu();
+                        self.csv_action(csvview::Csv::ExcelIn, ctx);
+                    }
                     submenu(ui, "Save with encoding", |ui| {
                         for (label, name, bom) in ENCODINGS {
                             if ui.button(*label).clicked() {
@@ -2186,22 +2190,23 @@ impl App {
                     let Some(t) = self.tabs.get_mut(a) else { return };
                     let cur = t.view.syntax.language();
                     let auto = !t.view.lang_manual;
-                    if ui.selectable_label(auto, "Auto-detect").clicked() {
+                    if ui.add(egui::Button::new("Auto-detect").selected(auto)).clicked() {
                         t.view.lang_manual = false;
                         ui.close_menu();
                     }
                     ui.separator();
-                    const COMMON: [&str; 13] = ["Plain Text", "Log File", "Markdown", "HTML", "CSS", "JavaScript", "TypeScript", "JSON", "XML", "YAML", "Python", "SQL", "Shell"];
+                    // In this order; the data formats follow Markdown.
+                    const COMMON: [&str; 14] = ["Plain Text", "Log File", "Markdown", "CSV / TSV", "SQL", "HTML", "CSS", "JavaScript", "TypeScript", "JSON", "XML", "YAML", "Python", "Shell"];
                     let mut pick = |ui: &mut egui::Ui, i: usize| {
                         let l = &LANGS[i];
                         let on = !auto && cur == Some(i);
-                        if ui.selectable_label(on, l.name).clicked() {
+                        if ui.add(egui::Button::new(l.name).selected(on)).clicked() {
                             t.view.lang_manual = true;
                             t.view.syntax.set_language(if l.name == "Plain Text" { None } else { Some(i) });
                             ui.close_menu();
                         }
                     };
-                    for i in (0..LANGS.len()).filter(|&i| COMMON.contains(&LANGS[i].name)) {
+                    for i in COMMON.iter().filter_map(|n| LANGS.iter().position(|l| l.name == *n)) {
                         pick(ui, i);
                     }
                     ui.separator();
@@ -2229,7 +2234,7 @@ impl App {
                     submenu(ui, "Theme", |ui| {
                         let mut pick: Option<String> = None;
                         let mut item = |ui: &mut egui::Ui, key: &str, label: &str, cur: &str| {
-                            if ui.selectable_label(cur == key, label).clicked() {
+                            if ui.add(egui::Button::new(label).selected(cur == key)).clicked() {
                                 pick = Some(key.to_owned());
                                 ui.close_menu();
                             }

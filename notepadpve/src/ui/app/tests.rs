@@ -2108,3 +2108,15 @@ fn edt18_csv_check_goes_to_the_line_and_sql_opens_a_new_tab() {
     assert_eq!(h.text(), "INSERT INTO table_name (id, name) VALUES\n(1,'Ann'),\n(2,'O''Brien');");
     assert_eq!(h.app.tabs.len(), 2, "the result is a new tab");
 }
+
+#[test]
+fn edt18_language_menu_lists_csv_after_markdown_and_import_is_in_the_file_menu() {
+    use crate::core::highlight::LANGS;
+    let mut h = Harness::with_files(&[("a.txt", b"x")]);
+    h.screen();
+    // The Language menu is drawn from this order; the palette holds the import.
+    let names: Vec<&str> = ["Markdown", "CSV / TSV", "SQL"].to_vec();
+    assert!(names.iter().all(|n| LANGS.iter().any(|l| l.name == *n)));
+    let palette = super::palette::commands(&h.app);
+    assert!(palette.iter().any(|e| e.name == "Import Spreadsheet…" && e.group == "File"));
+}

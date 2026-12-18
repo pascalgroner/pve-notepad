@@ -36,7 +36,7 @@ pub const CSV_COMMANDS: &[(Csv, &str, &str)] = &[
     (Csv::ToJson, "To JSON (New Tab)\u{2026}", "To JSON"),
     (Csv::FromJson, "From JSON Array (New Tab)\u{2026}", "From JSON"),
     (Csv::ExcelOut, "Export to Excel File\u{2026}", "To Excel"),
-    (Csv::ExcelIn, "Import Excel File (New Tab)\u{2026}", "From Excel"),
+    (Csv::ExcelIn, "Import Spreadsheet (New Tab)\u{2026}", "From Excel"),
 ];
 
 fn starts_group(c: Csv) -> bool {
@@ -270,7 +270,7 @@ fn dialog_title(k: Csv) -> &'static str {
         Csv::ToJson => "CSV to JSON",
         Csv::FromJson => "JSON to CSV",
         Csv::ExcelOut => "Export to Excel",
-        Csv::ExcelIn => "Import from Excel",
+        Csv::ExcelIn => "Import Spreadsheet",
         Csv::Check => "Check",
     }
 }
@@ -286,7 +286,12 @@ impl App {
         if matches!(cmd, Csv::Convert | Csv::Trim | Csv::Quotes | Csv::Columns) && self.preview_mode(ctx) == "preview" {
             return self.say(crate::ui::keys("Switch to the source to edit (Ctrl+Shift+U)"));
         }
-        let Some(text) = self.selection_or_all() else { return };
+        // Importing a spreadsheet needs no text; every other command works on the selection or all.
+        let text = match (cmd, self.selection_or_all_if(cmd != Csv::ExcelIn)) {
+            (Csv::ExcelIn, _) => String::new(),
+            (_, Some(t)) => t,
+            _ => return,
+        };
         let selected = self.tabs.get(self.active).is_some_and(|t| !t.view.editor.sel.is_empty());
         if cmd == Csv::Check {
             let f = csvtools::detect(&text);
@@ -322,6 +327,10 @@ impl App {
             st.to = Format::default();
         }
         self.dialog = Some(Dialog::Csv(Box::new(st)));
+    }
+
+    fn selection_or_all_if(&mut self, wanted: bool) -> Option<String> {
+        if wanted { self.selection_or_all() } else { None }
     }
 
     /// Read a workbook into the dialog state.
