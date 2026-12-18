@@ -64,7 +64,7 @@ Xyz        'Xyz'           3        3
 - [ ] TXT-8 Keep or delete lines that contain a text
 - [ ] TXT-9 Count how often each line occurs
 - [ ] TXT-10 Report of unusual characters
-- [ ] XML tools
+- [x] XML tools: format, minify, validate with place, path at cursor, remove comments, escape (EDT-21)
 - [x] CSV-1 CSV and TSV tools: format, trim, quotes per column, column order, check, SQL INSERT and UPDATE, JSON both ways, Excel files (EDT-18)
 - [x] CSV-2 Sort rows by a column, keep or remove rows, align columns, lines with a wrong number of fields marked while typing (EDT-18)
 - [ ] CSV-3 Later: table view (grid) of a CSV tab, find duplicate rows, split or merge columns

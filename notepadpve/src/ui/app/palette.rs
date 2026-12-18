@@ -182,6 +182,10 @@ pub(super) fn commands(app: &App) -> Vec<Entry> {
         let cmd = *cmd;
         add(v, "JSON", &format!("JSON: {label}"), "", move |a, c| a.json_action(cmd, c));
     }
+    for (cmd, label, _) in super::xmlview::XML_COMMANDS {
+        let cmd = *cmd;
+        add(v, "XML", &format!("XML: {label}"), "", move |a, c| a.xml_action(cmd, c));
+    }
     for (cmd, label, _) in super::csvview::CSV_COMMANDS {
         let cmd = *cmd;
         add(v, "CSV", &format!("CSV: {label}"), "", move |a, c| a.csv_action(cmd, c));

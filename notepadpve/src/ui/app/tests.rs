@@ -1488,6 +1488,32 @@ fn edt20_decode_a_time_a_token_and_check_a_schema() {
 }
 
 #[test]
+fn edt21_xml_tools_format_mark_errors_and_copy_the_path() {
+    use super::xmlview::Xml;
+    let mut h = Harness::with_files(&[("a.xml", b"<a><b>x</b><b>y</b></a>\n")]);
+    let ctx = h.ctx.clone();
+    assert!(h.screen().contains("Unescape"), "the XML bar shows");
+    h.app.xml_action(Xml::Format, &ctx);
+    assert_eq!(h.text(), "<a>\n  <b>x</b>\n  <b>y</b>\n</a>\n");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.text(), "<a><b>x</b><b>y</b></a>\n", "one undo step");
+    h.app.xml_action(Xml::Validate, &ctx);
+    assert_eq!(h.message(), "Well-formed XML");
+    h.app.tabs[0].view.editor.move_to(11, false);
+    h.app.xml_action(Xml::CopyPath, &ctx);
+    assert_eq!(h.message(), "Copied /a/b[2]");
+    let mut h = Harness::with_files(&[("bad.xml", b"<a>\n  <b>x</c>\n</a>\n")]);
+    let ctx = h.ctx.clone();
+    h.screen();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.screen();
+    assert_eq!(h.app.tabs[0].view.diagnostics.len(), 1, "the first error is underlined");
+    h.app.xml_action(Xml::Format, &ctx);
+    assert!(h.message().starts_with("Line 2, column 7"), "{}", h.message());
+    assert_eq!(h.text(), "<a>\n  <b>x</c>\n</a>\n", "bad text stays as it is");
+}
+
+#[test]
 fn edt16_json_errors_are_marked_while_typing() {
     let mut h = Harness::with_files(&[("a.json", b"{}")]);
     h.screen();

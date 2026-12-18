@@ -347,7 +347,7 @@ impl App {
     /// Run the lint for the active Markdown tab when its text changed (after a short pause).
     pub(super) fn refresh_lint(&mut self, ctx: &egui::Context) {
         // JSON and CSV tabs use the same squiggles for their errors.
-        if self.refresh_csv_check(ctx) || self.refresh_json_check(ctx) {
+        if self.refresh_csv_check(ctx) || self.refresh_xml_check(ctx) || self.refresh_json_check(ctx) {
             return;
         }
         let enabled = self.settings.markdown_lint && self.active_is_markdown();

@@ -19,6 +19,7 @@ pub mod mdrender;
 pub mod mdtext;
 pub mod update;
 pub mod xlsx;
+pub mod xmltools;
 pub mod search;
 pub mod session;
 pub mod tabs;

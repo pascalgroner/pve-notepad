@@ -17,6 +17,7 @@ mod csvview;
 mod json;
 mod scripts;
 mod jsonview;
+mod xmlview;
 mod markdown;
 mod quickopen;
 mod tools;
@@ -123,6 +124,9 @@ struct Tab {
     json_check: jsonview::Check,
     /// Text revision the CSV line marks were made for.
     csv_rev: Option<u64>,
+    /// XML tabs: text revision of the check and its first error (char position and message).
+    xml_rev: Option<u64>,
+    xml_error: Option<(usize, String)>,
     follower: Option<Follower>,
     banner: Option<Banner>,
     mru: u64,
@@ -318,6 +322,8 @@ impl Tab {
             lint: None,
             json_check: Default::default(),
             csv_rev: None,
+            xml_rev: None,
+            xml_error: None,
             follower: None,
             banner: None,
             mru: 0,
@@ -2201,6 +2207,9 @@ impl App {
                 if self.active_is_csv() {
                     submenu(ui, "CSV", |ui| self.csv_menu(ui));
                 }
+                if self.active_is_xml() {
+                    submenu(ui, "XML", |ui| self.xml_menu(ui));
+                }
                 submenu(ui, "Language", |ui| {
                     use crate::core::highlight::LANGS;
                     ui.set_min_width(200.0);
@@ -3414,6 +3423,7 @@ impl App {
         self.sql_bar(ctx);
         self.json_bar(ctx);
         self.csv_bar(ctx);
+        self.xml_bar(ctx);
         self.banner_panel(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             self.find.show(ctx, &mut t.view, bar_frame(ctx));
